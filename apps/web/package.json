@@ -1,0 +1,32 @@
+{
+  "name": "retest-workbench-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:api": "node scripts/dev.mjs --api-only",
+    "dev:fixture": "node scripts/dev.mjs --fixture",
+    "dev:agent-fixture": "node scripts/dev.mjs --agent-fixture",
+    "dev:agent-model": "node scripts/dev.mjs --agent-model",
+    "dev:local-asr": "node scripts/dev.mjs --local-asr",
+    "dev:web": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "test:browser": "node tests/browser/segmented-draft.cjs && node tests/browser/upload-recovery.cjs && node tests/browser/project-follow-up.cjs",
+    "preview": "vite preview --host 127.0.0.1 --port 5173"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.18.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright": "1.62.1",
+    "typescript": "~5.7.3",
+    "vite": "^6.1.0"
+  }
+}

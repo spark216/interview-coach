@@ -1,0 +1,36 @@
+name: Workbench
+
+on: [push, pull_request]
+
+jobs:
+  workbench:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install FFmpeg with Opus support
+        run: choco install ffmpeg -y --no-progress
+      - name: Export synthetic workbench
+        run: |
+          python scripts/export_workbench.py .artifacts/workbench.zip
+          Expand-Archive .artifacts/workbench.zip .artifacts/workbench
+      - name: Run regression on the exported source
+        working-directory: .artifacts/workbench
+        run: |
+          python -m pip install -r services/api/requirements.lock.txt
+          python -X utf8 -B run_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -X utf8 -B scripts/asr_api_demo.py --fixtures
+      - name: Install and build Web app
+        working-directory: .artifacts/workbench
+        run: |
+          npm ci --prefix apps/web
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build --prefix apps/web

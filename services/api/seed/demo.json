@@ -1,0 +1,246 @@
+{
+  "version": "synthetic-demo-v1",
+  "session_modes": {
+    "quick": [
+      "english-intro",
+      "transformer-main",
+      "project-main"
+    ],
+    "standard": [
+      "english-intro",
+      "cpp-main",
+      "quicksort-main",
+      "probability-main",
+      "transformer-main",
+      "transformer-scale",
+      "project-main",
+      "project-baseline"
+    ]
+  },
+  "topics": [
+    {
+      "id": "english",
+      "title": "英语自我介绍",
+      "short_title": "英语自我介绍",
+      "category": "合成练习",
+      "coverage": "演示题包",
+      "priority": "high",
+      "estimated_minutes": 5,
+      "summary": "用一段虚构实习经历练习英文表达。",
+      "learning_points": [
+        "用一段虚构实习经历练习英文表达。"
+      ],
+      "source": {
+        "label": "合成演示题库",
+        "path": "services/api/seed/demo.json"
+      },
+      "questions": [
+        {
+          "id": "english-intro",
+          "prompt": "Introduce yourself and describe one thing you built in a practice project.",
+          "kind": "main",
+          "section": "english",
+          "hint": "用背景、负责的部分和结果组织回答。",
+          "expected_points": [
+            "说清个人贡献"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "transformer",
+      "title": "注意力机制",
+      "short_title": "注意力机制",
+      "category": "合成练习",
+      "coverage": "演示题包",
+      "priority": "high",
+      "estimated_minutes": 5,
+      "summary": "解释输入、权重和输出之间的关系。",
+      "learning_points": [
+        "解释输入、权重和输出之间的关系。"
+      ],
+      "source": {
+        "label": "合成演示题库",
+        "path": "services/api/seed/demo.json"
+      },
+      "questions": [
+        {
+          "id": "transformer-main",
+          "prompt": "假设你在解释一段注意力代码，如何说明 Q、K、V 分别参与了什么计算？",
+          "kind": "main",
+          "section": "fundamentals",
+          "hint": "从查询和匹配开始。",
+          "expected_points": [
+            "说明权重与加权求和"
+          ]
+        },
+        {
+          "id": "transformer-scale",
+          "prompt": "如果点积数值普遍变大，softmax 输出和训练会发生什么变化？",
+          "kind": "follow_up",
+          "section": "fundamentals",
+          "hint": "想想极端输入时的概率分布。",
+          "expected_points": [
+            "联系饱和和梯度"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "probability",
+      "title": "概率和抽样",
+      "short_title": "概率和抽样",
+      "category": "合成练习",
+      "coverage": "演示题包",
+      "priority": "high",
+      "estimated_minutes": 5,
+      "summary": "先定义事件，再挑选合适的概率公式。",
+      "learning_points": [
+        "先定义事件，再挑选合适的概率公式。"
+      ],
+      "source": {
+        "label": "合成演示题库",
+        "path": "services/api/seed/demo.json"
+      },
+      "questions": [
+        {
+          "id": "probability-main",
+          "prompt": "一个告警很少发生。为什么系统命中率高也可能出现很多误报？",
+          "kind": "main",
+          "section": "fundamentals",
+          "hint": "先写出条件概率的分母。",
+          "expected_points": [
+            "区分命中率与查准率"
+          ]
+        },
+        {
+          "id": "probability-bayes",
+          "prompt": "如果告警发生率翻倍，其他参数不变，查准率会怎样变化？",
+          "kind": "follow_up",
+          "section": "fundamentals",
+          "hint": "用贝叶斯公式比较。",
+          "expected_points": [
+            "明确保持不变的参数"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cpp",
+      "title": "C++ 资源管理",
+      "short_title": "C++ 资源管理",
+      "category": "合成练习",
+      "coverage": "演示题包",
+      "priority": "high",
+      "estimated_minutes": 5,
+      "summary": "用对象生命周期说明文件句柄的释放。",
+      "learning_points": [
+        "用对象生命周期说明文件句柄的释放。"
+      ],
+      "source": {
+        "label": "合成演示题库",
+        "path": "services/api/seed/demo.json"
+      },
+      "questions": [
+        {
+          "id": "cpp-main",
+          "prompt": "如何用对象封装一个需要关闭的文件句柄？",
+          "kind": "main",
+          "section": "fundamentals",
+          "hint": "考虑异常退出与析构函数。",
+          "expected_points": [
+            "解释资源的所有权"
+          ]
+        },
+        {
+          "id": "cpp-overload",
+          "prompt": "句柄包装类能否随意复制？为什么？",
+          "kind": "follow_up",
+          "section": "fundamentals",
+          "hint": "考虑两个实例同时关闭句柄。",
+          "expected_points": [
+            "解释复制与移动语义"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "algorithms",
+      "title": "排序实战",
+      "short_title": "排序实战",
+      "category": "合成练习",
+      "coverage": "演示题包",
+      "priority": "high",
+      "estimated_minutes": 5,
+      "summary": "用一个小数组说明排序的状态变化。",
+      "learning_points": [
+        "用一个小数组说明排序的状态变化。"
+      ],
+      "source": {
+        "label": "合成演示题库",
+        "path": "services/api/seed/demo.json"
+      },
+      "questions": [
+        {
+          "id": "quicksort-main",
+          "prompt": "手工演示一次快排分区，并说明数组两边有什么关系。",
+          "kind": "main",
+          "section": "fundamentals",
+          "hint": "选一个枢轴并给出具体输入。",
+          "expected_points": [
+            "解释分区不变量"
+          ]
+        },
+        {
+          "id": "quicksort-compare",
+          "prompt": "如果输入已经按序，怎样避免快排反复得到很不均匀的划分？",
+          "kind": "follow_up",
+          "section": "fundamentals",
+          "hint": "考虑枢轴选择。",
+          "expected_points": [
+            "解释退化和一种缓解办法"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "project",
+      "title": "项目复盘",
+      "short_title": "项目复盘",
+      "category": "合成练习",
+      "coverage": "演示题包",
+      "priority": "high",
+      "estimated_minutes": 5,
+      "summary": "用虚构的笔记检索练习说明工程决策。",
+      "learning_points": [
+        "用虚构的笔记检索练习说明工程决策。"
+      ],
+      "source": {
+        "label": "合成演示题库",
+        "path": "services/api/seed/demo.json"
+      },
+      "questions": [
+        {
+          "id": "project-main",
+          "prompt": "介绍你在一个练习项目中实现的模块，并说明你怎样验证它。",
+          "kind": "main",
+          "section": "project",
+          "hint": "选择一个改动和一个可观察结果。",
+          "expected_points": [
+            "给出可复现的验证"
+          ]
+        },
+        {
+          "id": "project-baseline",
+          "prompt": "怎样设计对照，确认改动带来的收益？",
+          "kind": "follow_up",
+          "section": "project",
+          "hint": "固定输入、环境和指标。",
+          "expected_points": [
+            "说明一个对照组和一个失败场景"
+          ]
+        }
+      ]
+    }
+  ]
+}

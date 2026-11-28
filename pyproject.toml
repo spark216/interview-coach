@@ -1,0 +1,16 @@
+[project]
+name = "interview-data-factory"
+version = "0.1.0"
+description = "Local-first, offline interview video preparation and teacher comparison"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+interview-data-factory = "interview_data_factory.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

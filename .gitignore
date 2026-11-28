@@ -1,0 +1,45 @@
+.tools/
+.venv/
+/.workbench-venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 私有视频、音轨、转写、标注与实验工件一律不提交
+data/*
+!data/README.md
+/复试备考资料/
+/复试备考资料.zip
+/services/api/seed/retest.json
+
+# 本地实验输出
+experiments/
+models/
+
+# 本地运行数据、录音与访问令牌
+.runtime/
+/.artifacts/
+
+# MVP 前端与依赖
+apps/web/node_modules/
+apps/web/dist/
+apps/web/.env.local
+
+# Credentials, personal artifacts, training materials and local deployment state
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite*
+*.db
+*.wav
+*.mp3
+*.mp4
+*.webm
+*.srt
+/output/
+/terms/
+/configs/
+/HANDOFF.md

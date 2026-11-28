@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="review-token" content="__REVIEW_TOKEN__">
+  <title>面试音频校对台</title>
+  <link rel="stylesheet" href="/review.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>面试音频校对台</h1>
+        <p>逐条听、逐条改，所有记录只写入本机</p>
+      </div>
+    </div>
+    <div class="local-badge"><span aria-hidden="true"></span>本地专用</div>
+  </header>
+
+  <main class="workspace">
+    <aside class="queue-panel" aria-label="抽检队列">
+      <section class="progress-section">
+        <div class="progress-heading"><span>校对进度</span><strong id="progressText">0 / 0</strong></div>
+        <progress id="progressBar" max="1" value="0" aria-label="校对进度"></progress>
+        <p id="progressDetail">正在读取本地抽检批次</p>
+      </section>
+      <div class="filters">
+        <label>视频
+          <select id="videoFilter"><option value="all">全部视频</option></select>
+        </label>
+        <label>状态
+          <select id="statusFilter">
+            <option value="all">全部状态</option>
+            <option value="unreviewed">未校对</option>
+            <option value="unsure">存疑</option>
+            <option value="keep">保留</option>
+            <option value="edit">改边界</option>
+            <option value="drop">弃用</option>
+          </select>
+        </label>
+      </div>
+      <div id="queue" class="queue" role="list"></div>
+      <p class="queue-note">每个视频抽取开头、中间和结尾，先判断数据是否适合进入下一阶段。</p>
+    </aside>
+
+    <section class="editor-panel">
+      <div id="emptyState" class="empty-state">
+        <h2>选择一条音频开始校对</h2>
+        <p>先听完整片段，再判断说话人、语言和文字。不要根据文件名猜内容。</p>
+      </div>
+
+      <div id="editor" hidden>
+        <div class="segment-heading">
+          <div>
+            <span id="sampleReason" class="reason"></span>
+            <h2 id="segmentTitle"></h2>
+            <p id="segmentMeta"></p>
+          </div>
+          <span id="statusBadge" class="status-badge"></span>
+        </div>
+
+        <div class="waveform-panel">
+          <canvas id="waveform" tabindex="0" role="img" aria-label="真实音频波形，点击可跳转播放位置"></canvas>
+          <div class="waveform-times"><span id="clipCurrent">0:00.0</span><span>点击波形定位</span><span id="clipDuration"></span></div>
+        </div>
+        <audio id="audio" controls preload="auto"></audio>
+
+        <details id="sourceDetails" class="source-details">
+          <summary>对照原视频，确认说话人</summary>
+          <p>原视频音轨存在起始偏移，定位仅供核对；逐字稿时间以 WAV 为准。</p>
+          <video id="sourceVideo" controls preload="metadata"></video>
+        </details>
+
+        <section id="suggestionPanel" class="source-details" hidden>
+          <label class="text-field">软件文稿建议（未核验）
+            <textarea id="suggestedText" rows="3" readonly></textarea>
+          </label>
+          <p id="suggestionCoverage"></p>
+          <button id="useSuggestion" type="button" class="button-secondary">填入逐字稿</button>
+          <p>先听音频再使用。建议文本可能包含识别错字、翻译或漏字，填入后仍需修改并保存。</p>
+        </section>
+
+        <div class="form-grid">
+          <label>校对决定
+            <select id="decision">
+              <option value="unsure">存疑，稍后再看</option>
+              <option value="keep">保留，边界不变</option>
+              <option value="edit">保留，但修改边界</option>
+              <option value="drop">弃用，不进入训练</option>
+            </select>
+          </label>
+          <label>说话人
+            <select id="speakerRole">
+              <option value="unknown">无法判断</option>
+              <option value="candidate">候选人</option>
+              <option value="interviewer">面试官</option>
+              <option value="mixed">多人同时说话</option>
+              <option value="other">其他声音</option>
+            </select>
+          </label>
+          <label>语言与内容
+            <select id="languageType">
+              <option value="unknown">无法判断</option>
+              <option value="english_intro">英文自我介绍</option>
+              <option value="zh_tech">中文技术问答</option>
+              <option value="code_switch">中英混合</option>
+              <option value="other">其他内容</option>
+            </select>
+          </label>
+          <label>重叠说话
+            <select id="overlap">
+              <option value="">未确认</option>
+              <option value="false">无重叠</option>
+              <option value="true">有重叠</option>
+            </select>
+          </label>
+          <label>开始时间（秒）
+            <input id="startTime" type="number" min="0" step="0.01" required>
+          </label>
+          <label>结束时间（秒）
+            <input id="endTime" type="number" min="0" step="0.01" required>
+          </label>
+        </div>
+
+        <label class="text-field">逐字稿
+          <textarea id="transcript" rows="5" placeholder="按实际听到的内容记录，保留真实术语和中英混合表达，不做润色。"></textarea>
+        </label>
+        <label class="text-field">出现的专业术语
+          <input id="terms" type="text" placeholder="用逗号分隔，例如：LoRA, RAG, Transformer">
+        </label>
+        <label class="text-field">校对备注
+          <textarea id="notes" rows="2" placeholder="记录噪声、重叠、听不清或需要重新切片的原因。"></textarea>
+        </label>
+
+        <div class="actionbar">
+          <span id="saveStatus" role="status" aria-live="polite"></span>
+          <div class="actions">
+            <button id="previousButton" type="button" class="button-secondary">上一条</button>
+            <button id="saveButton" type="button" class="button-secondary">保存</button>
+            <button id="saveNextButton" type="button" class="button-primary">保存并下一条</button>
+          </div>
+        </div>
+        <p class="shortcuts">空格播放或暂停 · Ctrl/⌘ + Enter 保存并下一条 · Alt + ←/→ 切换片段</p>
+      </div>
+    </section>
+  </main>
+  <script src="/review.js"></script>
+</body>
+</html>

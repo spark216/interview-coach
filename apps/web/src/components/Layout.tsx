@@ -1,0 +1,52 @@
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Icon, type IconName } from './Icons';
+
+const navigation: Array<{ to: string; label: string; icon: IconName; end?: boolean }> = [
+  { to: '/', label: '今日', icon: 'home', end: true },
+  { to: '/topics', label: '准备复试', icon: 'book' },
+  { to: '/simulation', label: '规则模拟', icon: 'mic' },
+  { to: '/reviews', label: '复盘成长', icon: 'history' },
+  { to: '/models', label: '模型状态', icon: 'cpu' },
+];
+
+export function AppLayout() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const location = useLocation();
+
+  useEffect(() => setMenuOpen(false), [location.pathname]);
+
+  return (
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">跳到主要内容</a>
+      <header className="mobile-header">
+        <button className="icon-button" aria-label={menuOpen ? '关闭导航' : '打开导航'} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+          <Icon name={menuOpen ? 'close' : 'menu'} />
+        </button>
+        <span className="mobile-brand">复试工作台</span>
+        <span className="privacy-dot">本地</span>
+      </header>
+      {menuOpen && <button className="nav-scrim" aria-label="关闭导航" onClick={() => setMenuOpen(false)} />}
+      <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
+        <div className="brand-block">
+          <div className="brand-seal" aria-hidden="true"><span>问</span><span>答</span></div>
+          <div><strong>复试工作台</strong><span>把回答留成证据</span></div>
+        </div>
+        <nav className="main-nav" aria-label="主要导航">
+          {navigation.map((item) => (
+            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}>
+              <Icon name={item.icon} size={19} /><span>{item.label}</span>
+            </NavLink>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <Icon name="lock" size={17} />
+          <p><strong>本地优先</strong><span>摄像头默认关闭<br />不生成虚拟 AI 评价</span></p>
+        </div>
+      </aside>
+      <main className="main-content" id="main-content">
+        <Outlet />
+      </main>
+    </div>
+  );
+}
