@@ -86,7 +86,7 @@ async def save_audio_upload(
     final, mime, digest, size = await save_upload_to_directory(
         upload, runtime_dir / "audio", max_bytes, basename=f"{attempt_id}-{uuid.uuid4().hex}"
     )
-    return final.relative_to(runtime_dir).as_posix(), mime, digest, size
+    return final.relative_to(runtime_dir.resolve()).as_posix(), mime, digest, size
 
 
 def audio_file_response(runtime_dir: Path, relative_path: str, mime: str, range_header: str | None) -> Response:

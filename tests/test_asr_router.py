@@ -272,7 +272,7 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(os.environ["HF_HUB_OFFLINE"], "1")
             constructor.assert_called_once()
             self.assertFalse(constructor.call_args.kwargs["trust_remote_code"])
-            self.assertEqual(Path(constructor.call_args.kwargs["model"]), snapshot)
+            self.assertEqual(Path(constructor.call_args.kwargs["model"]), snapshot.resolve())
             self.assertEqual(first["raw_text"], "<|en|>one two three")
             self.assertEqual(first["text"], "one two three")
             self.assertTrue(first["cold_start"])

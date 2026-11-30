@@ -10,7 +10,7 @@ class CommonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             local = ensure_local_path(root, "nested/audio.wav")
-            self.assertEqual(local, root / "nested" / "audio.wav")
+            self.assertEqual(local, (root / "nested" / "audio.wav").resolve())
             with self.assertRaises(ValueError):
                 ensure_local_path(root, "https://example.com/private.mp4")
             with self.assertRaises(ValueError):
