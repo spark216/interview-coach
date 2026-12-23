@@ -4,9 +4,11 @@
 
 把一段中英文面试回答变成可以回听、修订和复盘的记录。录音留在本机，语音识别只生成草稿。追问引用已经确认的回答，识别中断时可以单独补转失败的片段。
 
-**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [噪声模型](docs/38-noise-lab.md) · [工程取舍](docs/34-context-asr-portfolio.md)
+**[观看 85 秒语音推理实录](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-inference-captioned.mp4)** · [3 分 48 秒产品演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4) · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [噪声模型](docs/38-noise-lab.md) · [工程取舍](docs/34-context-asr-portfolio.md)
 
-视频为 1080p 无声预录演示，使用预置交互。术语树动画、逐字返回和示例追问用于说明操作流程。当前可运行的本机语音识别在录音结束后按片段处理。可直接[打开仓库内的 MP4](docs/demo/lingxi-captioned.mp4)。
+两部视频均为 1080p 无声字幕版。[推理实录](docs/demo/lingxi-inference-captioned.mp4)用模拟麦克风输入全新的合成回答，实际运行本机 Whisper 与 ONNX Runtime。00:27 查看同一请求的复用次数，00:37 看三轮计时汇总，00:44 比较固定识别结果，00:58 在 CPU 上复测噪声分类器。画面经过剪辑，计时以实验报告为准。
+
+[产品演示](docs/demo/lingxi-captioned.mp4)使用预置交互，术语树动画、逐字返回和示例追问用于说明操作流程。当前可运行的本机语音识别在录音结束后按片段处理。
 
 ## 一个问题贯穿整个项目
 

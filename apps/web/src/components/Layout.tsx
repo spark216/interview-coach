@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import { Icon, type IconName } from './Icons';
 
 const navigation: Array<{ to: string; label: string; icon: IconName; end?: boolean }> = [
@@ -14,6 +14,12 @@ const navigation: Array<{ to: string; label: string; icon: IconName; end?: boole
 export function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
+  const navigationType = useNavigationType();
+
+  useLayoutEffect(() => {
+    // A new page starts at its heading. Leave anchors and browser history restoration alone.
+    if (navigationType === 'PUSH' && !location.hash) window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [location.pathname, location.hash, navigationType]);
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
   useEffect(() => {

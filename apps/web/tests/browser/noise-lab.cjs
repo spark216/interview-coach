@@ -23,9 +23,30 @@ async function main() {
     });
     const button = name => page.getByRole('button', { name, exact: true });
     const bars = page.locator('.bench-bar strong');
-    await page.goto(origin + '/benchmarks');
-    await page.getByRole('link', { name: '噪声检测实验' }).click();
-    await page.getByRole('heading', { name: '突发噪声 · 144 个窗口' }).waitFor();
+    async function visitFromScrolledPage(width) {
+      await page.setViewportSize({ width, height: 616 });
+      await page.goto(origin + '/models');
+      await page.locator('.model-table-wrap').waitFor();
+      await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }));
+      assert.ok(await page.evaluate(() => window.scrollY > 0));
+      if (width < 900) await button('打开导航').click();
+      await page.locator('.sidebar').getByRole('link', { name: '语音评测' }).click();
+      await button('原始').waitFor();
+      assert.equal(await page.evaluate(() => window.scrollY), 0, 'The next page must open at the top');
+      await page.evaluate(() => window.scrollTo({ top: 180, behavior: 'instant' }));
+      const offset = await page.evaluate(() => window.scrollY);
+      assert.ok(offset > 0);
+      await page.getByRole('link', { name: '噪声检测实验' }).evaluate(el => el.click());
+      await page.getByRole('heading', { name: '突发噪声 · 144 个窗口' }).waitFor();
+      assert.equal(await page.evaluate(() => window.scrollY), 0);
+      await page.goBack();
+      await button('原始').waitFor();
+      await page.waitForFunction(y => window.scrollY === y, offset);
+      await page.getByRole('link', { name: '噪声检测实验' }).click();
+      await page.getByRole('heading', { name: '突发噪声 · 144 个窗口' }).waitFor();
+    }
+    await visitFromScrolledPage(390);
+    await visitFromScrolledPage(1280);
     assert.deepEqual(await bars.allTextContents(), ['50.00%', '59.03%', '97.22%']);
     await button('高噪声检出率').click();
     assert.deepEqual(await bars.allTextContents(), ['0.00%', '18.06%', '94.44%']);
