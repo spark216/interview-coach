@@ -209,6 +209,12 @@ function draftUpload(blob: Blob, contextId?: string): FormData {
 }
 
 export const api = {
+  async noiseAvailable() {
+    return dict(await request('/api/benchmarks/noise')).configured === true;
+  },
+  async runNoiseLab() {
+    return request('/api/benchmarks/noise/run', { method: 'POST' });
+  },
   async dashboard() {
     return normalizeDashboard(await request('/api/dashboard'));
   },

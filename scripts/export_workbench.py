@@ -13,6 +13,7 @@ FILES = (
     "docs/35-local-whisper.md",
     "docs/36-asr-performance.md",
     "docs/37-asr-serving.md",
+    "docs/38-noise-lab.md",
     "scripts/asr_context_audio.py",
     "scripts/asr_context_eval.py",
     "scripts/asr_context_plan.py",
@@ -33,9 +34,15 @@ FILES = (
     "scripts/asr_whisper_eval.py",
     "scripts/asr_compare_runs.py",
     "scripts/asr_service_bench.py",
+    "scripts/bench_noise_frontend.py",
+    "scripts/eval_noise_lab.py",
+    "scripts/noise_lab_data.py",
+    "scripts/noise_lab_examples.py",
+    "scripts/train_noise_lab.py",
     "scripts/synthetic_context_config.py",
     "scripts/make_asr_stress_speech.ps1",
     "services/api/requirements.asr.txt",
+    "services/api/requirements.noise.txt",
     "scripts/project_follow_up_service.py",
     "scripts/question_audio_service.py",
     "scripts/summarize_voice_timings.py",
@@ -78,7 +85,8 @@ def main() -> None:
         archive.writestr("README.md", guide.replace("](../services/", "](services/")
                          .replace("](35-local-whisper.md", "](docs/35-local-whisper.md")
                          .replace("](36-asr-performance.md", "](docs/36-asr-performance.md")
-                         .replace("](37-asr-serving.md", "](docs/37-asr-serving.md"))
+                         .replace("](37-asr-serving.md", "](docs/37-asr-serving.md")
+                         .replace("](38-noise-lab.md", "](docs/38-noise-lab.md"))
         for path, name in sources:
             archive.write(path, name)
     print(f"Wrote {len(sources) + 1} entries to {args.output}")

@@ -59,7 +59,13 @@ apps/web/.env.local
 *.bin
 *.safetensors
 *.pt
+*.pth
+*.npy
+*.npz
+*.pkl
 *.onnx
+*.onnx.data
+*.tfevents.*
 *.ckpt
 *.db*
 *.sqlite*

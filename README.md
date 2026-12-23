@@ -4,7 +4,7 @@
 
 把一段中英文面试回答变成可以回听、修订和复盘的记录。录音留在本机，语音识别只生成草稿。追问引用已经确认的回答，识别中断时可以单独补转失败的片段。
 
-**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [工程取舍](docs/34-context-asr-portfolio.md)
+**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [噪声模型](docs/38-noise-lab.md) · [工程取舍](docs/34-context-asr-portfolio.md)
 
 视频为 1080p 无声预录演示，使用预置交互。术语树动画、逐字返回和示例追问用于说明操作流程。当前可运行的本机语音识别在录音结束后按片段处理。可直接[打开仓库内的 MP4](docs/demo/lingxi-captioned.mp4)。
 
@@ -41,6 +41,12 @@ A 组参与了规则调试。直接采用提示词结果可命中 46/62，也出
 启动后打开「[语音评测](http://127.0.0.1:5173/benchmarks)」。选择原始音频或 20、10、0、−5 dB，比较普通解码、直接提示和双遍校验的错误率、术语命中与 P95。展示的数据来自一组单独生成的公开例句。
 
 例如，0 dB 时直接提示和双遍校验都有 131 次编辑，但术语命中分别为 14/18 和 5/18。单个错误率无法说明哪些词被改对了。再用[同一套脚本](docs/35-local-whisper.md#reproduce)生成新的合成语音，导入本地评分报告检查结果。导入只在浏览器内处理。
+
+### 从 PyTorch 训练到 ONNX 部署
+
+另一个问题是模型能否发现突然出现的噪声。在 4,608 个合成训练窗口上训练 30,721 参数的一维卷积网络，把四分之一的训练噪声换成间歇干扰。换一套中文语音复核时，主种子 INT8 模型在突发声上的漏检从 **59/72 降到 4/72**，却漏掉了 72/72 个高强度扫频窗口。模型仅用于实验，录音不会因此被丢弃。
+
+[打开本机噪声检测实验](http://127.0.0.1:5173/benchmarks/noise)可比较音量规则和两版模型。网页内置固定结果，按[训练与复测说明](docs/38-noise-lab.md)生成本机模型后可执行 CPU 推理。增强模型从 FP32 导出到 INT8 后文件缩小 **67.34%**。报告分开统计了单次模型执行和包含声学特征提取的耗时。
 
 ## 快速体验
 
@@ -100,6 +106,6 @@ npm.cmd --prefix apps/web run build
 npm.cmd --prefix apps/web run test:browser
 ```
 
-公开副本可运行 205 项 Python 回归、5 项合成 HTTP 检查和 21 个 Edge 浏览器场景。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
+公开副本的基础测试包括 212 项 Python 回归与 5 项合成 HTTP 检查。安装 NumPy 和 ONNX Runtime 后再覆盖 6 项数值检查。Edge 测试覆盖 21 个原有场景以及噪声实验页的固定结果、条件切换和窄屏展示。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
 
 仓库提供示例题目、通用演示词表和合成测试生成器。原始录音、采集资料、训练与测试语料、人工标注、逐条预测、模型、个人简历和密钥均留在本地。请仅在回环地址使用开发服务。不要公开运行目录、浏览器存储或包含个人资料的截图。

@@ -22,6 +22,7 @@ from .database import Database
 from .follow_up import PROJECT_FOLLOW_UP, LocalModelFollowUp, fixture_follow_up, fixture_question_audio
 from .follow_up_v2 import POLICY as PERSONAL_EVIDENCE_POLICY, PersonalEvidenceFollowUp
 from .model_adapters import ASRIntegrationError, ModelRegistry, ModelUnavailable
+from .noise_lab import LabBusy, LabUnavailable, NoiseLab
 from .repository import Repository, RepositoryError
 from .question_audio import LocalQuestionAudio, QuestionAudioUnavailable
 from .schemas import (
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     repository = Repository(Database(settings.runtime_dir), library, agent_mode=agent_mode,
                             question_audio=render_question is not None)
     models = ModelRegistry(settings)
+    noise_lab = NoiseLab(settings.noise_lab_dir if settings.content_profile == "demo" else None)
     asr_slots = asyncio.Semaphore(2)
     # Only selected terminology is cached. Original resumes and evidence stay in
     # the preview request/response and are never attached to a saved answer.
@@ -156,6 +158,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/models/status")
     def model_status():
         return models.status(probe_asr=True)
+
+    @app.get("/api/benchmarks/noise")
+    def noise_availability():
+        return {"configured": noise_lab.root is not None}
+
+    @app.post("/api/benchmarks/noise/run")
+    def run_noise_experiment(request: Request):
+        if (request.query_params or request.headers.get("transfer-encoding")
+                or request.headers.get("content-length", "0") != "0"):
+            return JSONResponse(status_code=400, content={"detail": "noise_lab_requires_empty_request"})
+        try:
+            return noise_lab.run()
+        except LabBusy:
+            return JSONResponse(status_code=429, content={"detail": "noise_lab_busy"})
+        except LabUnavailable:
+            return JSONResponse(status_code=503, content={"detail": "noise_lab_unavailable"})
 
     @app.get("/api/dashboard")
     def dashboard():

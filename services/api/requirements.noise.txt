@@ -1,0 +1,6 @@
+# Separate Python 3.11 training environment. Select the PyTorch CPU or CUDA
+# wheel source for torch 2.7.0 as documented in docs/38-noise-lab.md.
+torch==2.7.0
+numpy==1.26.4
+onnx==1.19.1
+onnxruntime==1.19.2

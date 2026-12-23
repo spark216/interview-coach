@@ -43,7 +43,17 @@
 .bench-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr)); gap: 22px 40px; margin-top: 26px; border-top: 1px solid var(--line); padding: 22px 0 10px; }
 .bench-notes h2 { font-size: 16px; margin-bottom: 10px; }
 .bench-notes p { font-size: 14px; color: #59677d; margin: 6px 0 0; }
+.noise-lab .bench-tabs { grid-template-columns: 1fr 1fr; }
+.noise-lab .bench-bar { grid-template-columns: 114px 1fr minmax(84px, max-content); }
+.noise-lab .bench-notes a { color: var(--indigo-dark); text-decoration: underline; }
+.noise-lab .bench-notes p { overflow-wrap: anywhere; }
+.noise-lab .bench-experiment-head { gap: 18px; }
+.noise-lab .bench-experiment-head h2 { font-size: 23px; }
+.noise-lab .bench-levels { gap: 5px; }
 @media (max-width: 690px) {
+  .noise-lab .bench-levels { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .noise-lab .bench-bar { grid-template-columns: 1fr auto; }
+  .noise-lab .bench-experiment-head h2 { font-size: 20px; }
   .bench-experiment { padding: 18px 14px 14px; }
   .bench-levels { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); width: 100%; gap: 3px; }
   .bench-tabs { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); width: 100%; gap: 2px; padding: 3px; }

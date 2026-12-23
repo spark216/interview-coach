@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { Icon } from '../components/Icons';
 import { PageHeader } from '../components/UI';
 import { experiments, parseReport, percentage, type Comparison, type Score } from '../lib/asrBenchmark';
@@ -94,6 +95,7 @@ export function BenchmarksPage() {
   return <div className="page bench-page">
     <PageHeader title="语音评测" description="对同一组音频比较识别策略，权衡错词、术语命中和处理耗时。"
       actions={<>
+        <Link to="/benchmarks/noise" className="button button-secondary"><Icon name="wave" size={17}/>噪声检测实验</Link>
         <input hidden ref={input} type="file" accept=".json,application/json" aria-label="选择评分报告" onChange={importFile}/>
         {local && <button type="button" className="button button-secondary" disabled={busy}
           onClick={() => { setError(''); setLocal(null); }}>返回公开示例</button>}

@@ -41,7 +41,7 @@ foreach ($item in $spec.items) {
         id = $item.id; language = $item.language; reference = $item.text
         file = ($item.id + '.wav'); sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
         reference_quality = 'synthetic_prompt_unreviewed'; split = 'synthetic_dev'
-        engine = 'Windows preinstalled SAPI'; voices = @{en=$EnglishVoice; zh=$ChineseVoice}
+        engine = 'Windows preinstalled SAPI'; voices = [ordered]@{en=$EnglishVoice; zh=$ChineseVoice}
         mixed_voice_splicing = [bool]$item.parts
     }
 }
