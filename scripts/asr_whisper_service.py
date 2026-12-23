@@ -26,6 +26,9 @@ def main() -> None:
     parser.add_argument("--reuse", choices=("none", "encoder", "frontend"),
                         default=os.environ.get("RETEST_WHISPER_REUSE"),
                         help="Scope repeated acoustic work to one request")
+    parser.add_argument("--max-waiting", type=int, choices=range(9), default=3,
+                        help="Waiting audio requests beyond the single running model call")
+    parser.add_argument("--serial-http", action="store_true", help="Also serialize health checks for comparison")
     parser.add_argument("--no-speech-gate", action="store_true", help="Only skip digitally silent WAVs")
     args = parser.parse_args()
     try:
@@ -40,7 +43,7 @@ def main() -> None:
     engine = make_engine(args.runtime_dir, decoder)
     version = f"faster-whisper-{settings.device}-{settings.precision}-context-v2"
     with create_server(engine, args.port, engine_version=version, supports_context=True,
-                       allow_path_requests=False) as server:
+                       allow_path_requests=False, max_waiting=None if args.serial_http else args.max_waiting) as server:
         print(f"{version} ready on 127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
 

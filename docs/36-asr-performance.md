@@ -60,4 +60,4 @@ npm.cmd --prefix apps/web run dev:gpu-asr
 Remove-Item Env:RETEST_WHISPER_REUSE
 ```
 
-服务适合单机练习。浏览器上传、业务接口、转码、排队和冷启动都不在上述解码耗时内。这里没有测量多租户吞吐量。
+服务适合单机练习。浏览器上传、业务接口、转码、排队和冷启动都不在上述解码耗时内。需要核对排队和模型状态查询时，可以再看[本机 HTTP 对照](37-asr-serving.md)。这些实验均未测量多租户吞吐量。

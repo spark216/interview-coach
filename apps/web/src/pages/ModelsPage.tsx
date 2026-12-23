@@ -18,6 +18,7 @@ export function ModelsPage() {
   const { data, error, loading, reload } = useApi(() => api.models(), []);
   const asr = data?.find(model => model.kind === 'asr');
   const recent = asr?.recent;
+  const queue = asr?.queue;
   return (
     <div className="page models-page">
       <PageHeader title="模型状态" description="检查本机识别服务是否就绪，查看近期转写耗时和失败次数。" actions={<button className="button button-secondary" onClick={reload} disabled={loading}><Icon name="refresh" size={17} />刷新状态</button>} />
@@ -25,14 +26,20 @@ export function ModelsPage() {
       {!loading && !error && asr?.status === 'ready' && (
         <section className="asr-metrics" aria-labelledby="asr-metrics-title">
           <h2 id="asr-metrics-title">本机转写表现</h2>
+          {queue && <div className="asr-queue" aria-label="本机推理队列">
+            <Badge tone={queue.active ? 'amber' : 'teal'}>{queue.active ? '正在转写' : '模型空闲'}</Badge>
+            <span>等待 {queue.waiting} / {queue.limit}</span>
+            <span>启动以来因忙拒绝 {queue.rejected} 次</span>
+          </div>}
           {recent ? <>
-            <p>最近 {recent.samples} 个音频片段，最多保留 100 次计时。包含语音检测和术语对照，未计入上传、排队和转码。</p>
+            <p>最近 {recent.samples} 个音频片段，最多保留 100 次计时。转写耗时包含语音检测和术语对照，未计入上传、排队和转码。</p>
             <dl>
               <div><dt>中位耗时</dt><dd>{Math.round(recent.p50)} <small>ms</small></dd></div>
               <div><dt>P95 耗时</dt><dd>{Math.round(recent.p95)} <small>ms</small></dd></div>
               <div><dt>转写失败</dt><dd>{recent.failed} <small>次</small></dd></div>
               <div><dt>增强失败后回退</dt><dd>{recent.fallbacks} <small>次</small></dd></div>
             </dl>
+            {recent.wait && <p className="asr-waits">进入模型前的排队时间单独统计。中位数 {recent.wait.p50.toFixed(1)} ms，P95 为 {recent.wait.p95.toFixed(1)} ms。</p>}
             {recent.compute && <p className="encoder-totals">编码器执行 {recent.compute.calls} 次，复用编码结果 {recent.compute.reused} 次。
               同一片段内还复用了 {recent.compute.features} 次声学特征和 {recent.compute.languages} 次语言判定。不同请求之间不共享这些结果。</p>}
           </> : <p>服务已连接，暂无计时数据。完成一次转写后刷新此页。</p>}

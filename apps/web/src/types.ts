@@ -182,7 +182,9 @@ export interface ModelStatus {
   version: string;
   detail: string;
   checkedAt: string;
+  queue?: { active: number; waiting: number; limit: number; rejected: number };
   recent?: { samples: number; p50: number; p95: number; failed: number; fallbacks: number;
+    wait?: { p50: number; p95: number };
     compute?: { calls: number; reused: number; features: number; languages: number } };
 }
 

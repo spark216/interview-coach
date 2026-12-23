@@ -395,6 +395,8 @@ code { padding: 2px 5px; border-radius: 4px; color: #31478f; background: #edf0f8
 .asr-metrics { padding: 22px 24px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); margin: 24px 0; }
 .asr-metrics h2 { font-size: 17px; margin-bottom: 5px; }
 .asr-metrics p { margin: 0; font-size: 13px; color: var(--muted); }
+.asr-queue { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin: 14px 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.asr-metrics p.asr-waits { margin-top: 18px; font-variant-numeric: tabular-nums; }
 .asr-metrics dl { margin: 18px 0 0; display: grid; gap: 20px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .asr-metrics dl div { padding-left: 14px; border-left: 2px solid var(--teal-bright); }
 .asr-metrics dt { color: var(--muted); font-size: 13px; }

@@ -36,6 +36,8 @@ const errorLabels: Record<string, string> = {
   asr_invalid_segment: '录音片段或参数不符合识别要求。',
   asr_loopback_rejected: '本地识别服务拒绝了转发请求，请检查服务配置。',
   asr_timeout: '识别服务响应超时，录音和文字已保留。服务可能仍在处理，请稍后重试。',
+  asr_busy: '本机识别队列已满，录音和文字已保留。请等当前任务完成后再补转。',
+  asr_retry_pending: '识别服务可能还在处理上一段。请稍后补转，避免重复提交。',
   asr_contract_error: '识别服务接口不一致，请检查转码与转发配置。',
   asr_invalid_response: '识别服务返回了无法确认的结果，请重试或手动填写。',
   asr_unavailable: '无法连接本地识别服务。录音和文字已保留，可稍后重试或手动填写。',

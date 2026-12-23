@@ -322,6 +322,14 @@ export function normalizeModels(input: unknown): ModelStatus[] {
     const raw = dict(entry);
     const available = optionalBoolean(raw.available, raw.ready, raw.enabled, raw.status);
     const metrics = dict(raw.recent);
+    const snapshot = dict(raw.queue);
+    const [active, waiting, limit, rejected] = ['active', 'waiting', 'max_waiting', 'rejected']
+      .map(key => optionalNumber(snapshot[key]));
+    const queue = active !== null && waiting !== null && limit !== null && rejected !== null
+      ? { active, waiting, limit, rejected } : undefined;
+    const wait50 = optionalNumber(metrics.queue_p50_ms);
+    const wait95 = optionalNumber(metrics.queue_p95_ms);
+    const wait = queue && wait50 !== null && wait95 !== null ? { p50: wait50, p95: wait95 } : undefined;
     const [samples, p50, p95, failed, fallbacks] = ['samples', 'p50_ms', 'p95_ms', 'failed', 'fallbacks']
       .map(key => optionalNumber(metrics[key]));
     const [calls, reused, features, languages] = ['encoder_calls', 'encoder_reuses', 'feature_reuses', 'language_reuses']
@@ -329,7 +337,7 @@ export function normalizeModels(input: unknown): ModelStatus[] {
     const compute = calls !== null && reused !== null && features !== null && languages !== null
       ? { calls, reused, features, languages } : undefined;
     const recent = samples && p50 !== null && p95 !== null && failed !== null && fallbacks !== null
-      ? { samples, p50, p95, failed, fallbacks, compute } : undefined;
+      ? { samples, p50, p95, failed, fallbacks, compute, wait } : undefined;
     return {
       id: optionalText(raw.id, raw.capability, raw.kind, raw.name, String(index)),
       name: optionalText(raw.name, raw.purpose, raw.label, raw.kind, raw.capability, '未命名模型'),
@@ -339,7 +347,7 @@ export function normalizeModels(input: unknown): ModelStatus[] {
       version: optionalText(raw.version, raw.revision, raw.model_revision),
       detail: optionalText(raw.detail, raw.reason, raw.message, raw.description),
       checkedAt: optionalText(raw.checked_at, raw.last_checked_at, root.checked_at),
-      recent,
+      queue, recent,
     };
   });
 }

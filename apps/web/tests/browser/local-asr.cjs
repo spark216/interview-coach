@@ -45,6 +45,7 @@ async function main() {
   let browser;
   try {
     const asr = await ready(server);
+    assert.deepEqual(asr.queue, { active: 0, waiting: 0, max_waiting: 3, rejected: 0 });
     browser = await chromium.launch({ channel: 'msedge', args: [
       '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
       '--use-file-for-fake-audio-capture=' + audio,
@@ -87,6 +88,9 @@ async function main() {
     assert.equal(metrics.failed, 0);
     assert.equal(metrics.fallbacks, 0);
     assert.ok(metrics.p95_ms >= metrics.p50_ms && metrics.p50_ms > 0);
+    assert.ok(metrics.queue_p95_ms >= metrics.queue_p50_ms && metrics.queue_p50_ms >= 0);
+    await page.locator('.asr-queue').getByText('模型空闲').waitFor();
+    await page.locator('.asr-waits').filter({ hasText: /排队时间/ }).waitFor();
     assert.ok(metrics.encoder_calls > 0);
     const reuse = process.env.RETEST_WHISPER_REUSE || (gpu ? 'frontend' : 'none');
     assert.equal(metrics.feature_reuses, reuse === 'frontend' ? 1 : 0);

@@ -10,9 +10,11 @@ import wave
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
+from .asr_dispatch import BoundedASRServer, QueueFull
 from .asr_router import ASRRouter, ROUTER_VERSION
 from .asr_workers import build_workers
 from .common import ensure_local_path, read_jsonl, write_jsonl
@@ -51,27 +53,40 @@ def create_server(
     router: ASREngine, port: int = 8766, *, engine_version: str = ROUTER_VERSION,
     allow_path_requests: bool = True,
     supports_context: bool = False,
+    max_waiting: int | None = None,
 ) -> HTTPServer:
-    # The single-process HTTPServer serializes requests. Keep only bounded timings
-    # and result flags, never request identifiers, profile hashes or transcripts.
+    # Legacy routers still serialize HTTP. Local Whisper can opt into a
+    # separate bounded HTTP layer with a single shared inference worker.
+    if max_waiting is not None and allow_path_requests:
+        raise ValueError("Bounded service only accepts WAV requests")
     counter_keys = ("encoder_calls", "encoder_reuses", "feature_reuses", "language_reuses")
-    recent: deque[tuple[float, bool, bool, dict[str, int]]] = deque(maxlen=100)
+    recent: deque[tuple[float, bool, bool, dict[str, int], float]] = deque(maxlen=100)
+    metrics_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self) -> None:
             super().setup()
             self.connection.settimeout(10)
 
+        def handle(self) -> None:
+            try:
+                super().handle()
+            except (ConnectionError, TimeoutError):
+                # A cancelled probe or disconnected client cannot be answered.
+                self.close_connection = True
+
         def log_message(self, *_: Any) -> None:
             pass  # Do not write request bodies, URL queries or transcripts to console.
 
-        def respond(self, status: int, data: dict[str, Any]) -> None:
+        def respond(self, status: int, data: dict[str, Any], *, timing: tuple[float, float] | None = None) -> None:
             payload = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if timing is not None:
+                self.send_header("Server-Timing", f"queue;dur={timing[0]:.3f}, decode;dur={timing[1]:.3f}")
             self.end_headers()
             self.wfile.write(payload)
 
@@ -90,17 +105,23 @@ def create_server(
             if supports_context:
                 from .asr_context_transport import CONTEXT_VERSION
                 payload["capabilities"] = {"asr_context": CONTEXT_VERSION}
-            if recent:
-                durations = sorted(row[0] for row in recent)
+            if isinstance(self.server, BoundedASRServer):
+                payload["queue"] = self.server.snapshot()
+            with metrics_lock:
+                history = tuple(recent)
+            if history:
+                durations = sorted(row[0] for row in history)
+                lo, hi = (math.ceil(len(history) * p) - 1 for p in (.50, .95))
                 payload["recent"] = {
-                    "samples": len(recent),
-                    "p50_ms": durations[math.ceil(len(recent) * .50) - 1],
-                    "p95_ms": durations[math.ceil(len(recent) * .95) - 1],
-                    "failed": sum(row[1] for row in recent),
-                    "fallbacks": sum(row[2] for row in recent),
+                    "samples": len(history), "p50_ms": durations[lo], "p95_ms": durations[hi],
+                    "failed": sum(row[1] for row in history),
+                    "fallbacks": sum(row[2] for row in history),
                 }
-                if all(row[3] for row in recent):
-                    payload["recent"].update({key: sum(row[3][key] for row in recent) for key in counter_keys})
+                if "queue" in payload:
+                    waits = sorted(row[4] for row in history)
+                    payload["recent"].update(queue_p50_ms=waits[lo], queue_p95_ms=waits[hi])
+                if all(row[3] for row in history):
+                    payload["recent"].update({key: sum(row[3][key] for row in history) for key in counter_keys})
             self.respond(200, payload)
 
         def do_POST(self) -> None:
@@ -165,7 +186,11 @@ def create_server(
                 metadata = wav_request_metadata(urlsplit(self.path).query)
             except ValueError:
                 return self.respond(400, {"error": "invalid_wav_request"})
-            try:
+            idle = self.headers.get_all("X-ASR-Require-Idle") or []
+            if idle and idle != ["1"]:
+                return self.respond(400, {"error": "invalid_idle_requirement"})
+
+            def transcribe(wait_ms: float) -> tuple[dict, tuple[float, float]]:
                 inbox = ensure_local_path(router.root, ".runtime/asr_uploads")
                 inbox.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix="request-", dir=inbox) as folder:
@@ -174,19 +199,35 @@ def create_server(
                     started = time.perf_counter()
                     result = router.transcribe(audio_path=path, **metadata,
                                                **({"context": context} if context is not None else {}))
-                    elapsed = round((time.perf_counter() - started) * 1000, 1)
-                    counters = {key: result.get(key) for key in counter_keys}
-                    if not all(type(n) is int and 0 <= n <= 10000 for n in counters.values()):
-                        counters = {}
-                    recent.append((elapsed, result["status"] == "failed",
-                                   result.get("context_decision") == "context_decode_failed_keep_unbiased", counters))
+                    elapsed = (time.perf_counter() - started) * 1000
+                counters = {key: result.get(key) for key in counter_keys}
+                if not all(type(n) is int and 0 <= n <= 10000 for n in counters.values()):
+                    counters = {}
+                fallback = result.get("context_decision") == "context_decode_failed_keep_unbiased"
+                with metrics_lock:
+                    recent.append((round(elapsed, 1), result["status"] == "failed", fallback,
+                                   counters, round(wait_ms, 1)))
+                return result, (wait_ms, elapsed)
+
+            try:
+                if isinstance(self.server, BoundedASRServer):
+                    result, timing = self.server.dispatch(transcribe, require_idle=bool(idle))
+                else:
+                    result, timing = transcribe(0.0)
+            except QueueFull:
+                return self.respond(429, {"error": "asr_busy"})
             except (TypeError, ValueError, EOFError, wave.Error):
                 return self.respond(400, {"error": "invalid_wav_segment"})
             except OSError:
                 return self.respond(500, {"error": "asr_local_io_error"})
-            self.respond(503 if result["status"] == "failed" else 200, result)
+            except RuntimeError:
+                return self.respond(503, {"error": "asr_engine_error"})
+            self.respond(503 if result["status"] == "failed" else 200, result,
+                         timing=timing if isinstance(self.server, BoundedASRServer) else None)
 
-    server = HTTPServer(("127.0.0.1", port), Handler)
+    address = ("127.0.0.1", port)
+    server = (HTTPServer(address, Handler) if max_waiting is None
+              else BoundedASRServer(address, Handler, max_waiting))
     server.timeout = 1
     return server
 

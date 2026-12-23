@@ -143,6 +143,8 @@ def _upstream_error(status: int) -> ASRIntegrationError:
         return ASRIntegrationError("asr_loopback_rejected", 503, "本地识别服务拒绝了转发请求", True)
     if status == 408:
         return ASRIntegrationError("asr_timeout", 504, "识别服务响应超时，可稍后重试", True)
+    if status == 429:
+        return ASRIntegrationError("asr_busy", 429, "本地识别任务已满，请稍后补转", True)
     if status == 413:
         return ASRIntegrationError("audio_too_long", 413, "当前自动转写仅支持30秒以内，请重录或手动填写")
     if status == 415:
@@ -150,6 +152,19 @@ def _upstream_error(status: int) -> ASRIntegrationError:
     if 300 <= status < 400:
         return ASRIntegrationError("asr_contract_error", 502, "识别服务返回了未支持的跳转")
     return ASRIntegrationError("asr_unavailable", 503, "本地识别服务暂时不可用，可稍后重试", True)
+
+
+def _queue_snapshot(raw: Any) -> dict[str, int] | None:
+    if not isinstance(raw, dict):
+        return None
+    fields = ("active", "waiting", "max_waiting", "rejected")
+    active, waiting, limit, rejected = (raw.get(key) for key in fields)
+    if not all(type(raw.get(key)) is int for key in fields):
+        return None
+    if (active not in (0, 1) or not 0 <= waiting <= limit <= 8 or (waiting and not active)
+            or not 0 <= rejected < 2**31):
+        return None
+    return {key: raw[key] for key in fields}
 
 
 class LocalHTTPASRAdapter:
@@ -186,7 +201,7 @@ class LocalHTTPASRAdapter:
                 self._check_retry_ready()
                 timing = {"start_ms": clip.start_ms, "end_ms": clip.end_ms}
                 result = self._transcribe_wav(clip.wav_bytes, segment_id, request_id, self.timeout_s,
-                                              **({"context": context} if context is not None else {}), **timing)
+                                              require_idle=True, **({"context": context} if context is not None else {}), **timing)
                 return {**result, **timing}
         raise ASRIntegrationError("asr_segment_mismatch", 400, "原录音没有这个待补转片段")
 
@@ -221,6 +236,9 @@ class LocalHTTPASRAdapter:
         if isinstance(version, str) and re.fullmatch(
                 r"faster-whisper-(?:cpu|cuda)-(?:float16|int8_float16|float32|int8)-context-v2|cascade-v1", version):
             result["version"] = version
+        queue = _queue_snapshot(health.get("queue"))
+        if queue is not None:
+            result["queue"] = queue
         metrics = health.get("recent")
         if isinstance(metrics, dict):
             samples, failed, fallbacks = (metrics.get(k) for k in ("samples", "failed", "fallbacks"))
@@ -231,6 +249,10 @@ class LocalHTTPASRAdapter:
                     and p50 <= p95):
                 result["recent"] = {"samples": samples, "p50_ms": p50, "p95_ms": p95,
                                     "failed": failed, "fallbacks": fallbacks}
+                waits = [metrics.get(key) for key in ("queue_p50_ms", "queue_p95_ms")]
+                if (queue is not None and all(type(n) in (int, float) and 0 <= n <= 3_600_000
+                                              and math.isfinite(n) for n in waits) and waits[0] <= waits[1]):
+                    result["recent"].update(queue_p50_ms=waits[0], queue_p95_ms=waits[1])
                 counters = {key: metrics.get(key) for key in
                             ("encoder_calls", "encoder_reuses", "feature_reuses", "language_reuses")}
                 if all(type(n) is int and 0 <= n <= 10000 * samples for n in counters.values()):
@@ -245,9 +267,13 @@ class LocalHTTPASRAdapter:
         raise ASRIntegrationError("asr_context_unsupported", 409, "当前识别服务未声明支持简历术语，请切换上下文识别服务或关闭术语增强")
 
     def _check_retry_ready(self) -> None:
-        # The loopback service handles one request at a time, including this probe.
-        if self._health() is not None:
-            return
+        # Legacy probes serialize with inference. Concurrent probes must
+        # explicitly report an idle model and the POST must check again.
+        health = self._health()
+        if health is not None:
+            queue = _queue_snapshot(health.get("queue"))
+            if "queue" not in health or (queue is not None and not queue["active"]):
+                return
         raise ASRIntegrationError("asr_retry_pending", 503, "识别服务可能仍在处理上一段，请稍后补转", True)
 
     def _transcribe_segments(self, wav_bytes: bytes, recording_id: str, request_id: str, *, context: dict | None = None) -> dict[str, Any]:
@@ -277,7 +303,7 @@ class LocalHTTPASRAdapter:
                         "status": "failed", "text": "", "language_guess": "unknown", "needs_review": True,
                         "error": {"code": exc.code, "message": exc.message, "retryable": exc.retryable},
                     }
-                    skip_remaining = exc.delivery_uncertain or exc.code == "asr_timeout"
+                    skip_remaining = exc.delivery_uncertain or exc.code in {"asr_timeout", "asr_busy"}
             segments.append({**part, **timing})
 
         recognized = [part for part in segments if part["status"] == "ok"]
@@ -317,7 +343,7 @@ class LocalHTTPASRAdapter:
 
     def _transcribe_wav(
         self, wav_bytes: bytes, segment_id: str, request_id: str, timeout: float,
-        *, start_ms: int = 0, end_ms: int | None = None, context: dict | None = None,
+        *, start_ms: int = 0, end_ms: int | None = None, context: dict | None = None, require_idle: bool = False,
     ) -> dict[str, Any]:
         if not 0 < len(wav_bytes) <= 1024 * 1024:
             raise ASRIntegrationError("audio_too_long", 413, "录音超过单段识别大小限制")
@@ -327,6 +353,8 @@ class LocalHTTPASRAdapter:
         query = urlencode(metadata)
         connection = HTTPConnection(self.host, self.port, timeout=timeout)
         headers = {"Content-Type": "audio/wav", "Content-Length": str(len(wav_bytes))}
+        if require_idle:
+            headers["X-ASR-Require-Idle"] = "1"
         if context is not None:
             headers["X-ASR-Context"] = encode_context_header(context)
         try:
@@ -347,6 +375,8 @@ class LocalHTTPASRAdapter:
             ) from exc
         finally:
             connection.close()
+        if status == 429 and require_idle:
+            raise ASRIntegrationError("asr_retry_pending", 503, "识别服务正在处理其他片段，请稍后补转", True)
         if status != 200:
             raise _upstream_error(status)
         if len(raw) > 2 * 1024 * 1024:

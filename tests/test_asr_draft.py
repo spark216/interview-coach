@@ -293,7 +293,8 @@ class ASRAdapterErrorTests(unittest.TestCase):
 
     def test_upstream_status_and_no_retry_or_redirect(self):
         for status, expected in ((400, "asr_invalid_segment"), (408, "asr_timeout"), (413, "audio_too_long"),
-                                 (415, "asr_contract_error"), (302, "asr_contract_error"), (503, "asr_unavailable")):
+                                 (415, "asr_contract_error"), (302, "asr_contract_error"), (503, "asr_unavailable"),
+                                 (429, "asr_busy")):
             with self.subTest(status=status):
                 ErrorHandler.status = status
                 ErrorHandler.calls = 0
@@ -323,6 +324,7 @@ class ASRAdapterErrorTests(unittest.TestCase):
         for code, uncertain, statuses in [
             ("asr_unavailable", False, ["ok", "failed", "ok"]),
             ("asr_timeout", True, ["ok", "failed", "not_attempted"]),
+            ("asr_busy", False, ["ok", "failed", "not_attempted"]),
         ]:
             with self.subTest(code=code):
                 adapter = self.adapter(timeout=3)
@@ -344,7 +346,7 @@ class ASRAdapterErrorTests(unittest.TestCase):
                 self.assertEqual([part["status"] for part in result["segments"]], statuses)
                 self.assertEqual(result["segments"][1]["error"]["code"], code)
                 self.assertIn("[待补转 30000–60000 ms]", result["text"])
-                self.assertEqual(len(calls), 2 if uncertain else 3)
+                self.assertEqual(len(calls), 2 if statuses[-1] == "not_attempted" else 3)
 
 
 if __name__ == "__main__":

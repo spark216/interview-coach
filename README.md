@@ -4,7 +4,7 @@
 
 把一段中英文面试回答变成可以回听、修订和复盘的记录。录音留在本机，语音识别只生成草稿。追问引用已经确认的回答，识别中断时可以单独补转失败的片段。
 
-**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [工程取舍](docs/34-context-asr-portfolio.md)
+**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [工程取舍](docs/34-context-asr-portfolio.md)
 
 视频为 1080p 无声预录演示，使用预置交互。术语树动画、逐字返回和示例追问用于说明操作流程。当前可运行的本机语音识别在录音结束后按片段处理。可直接[打开仓库内的 MP4](docs/demo/lingxi-captioned.mp4)。
 
@@ -31,6 +31,10 @@ A 组参与了规则调试。直接采用提示词结果可命中 46/62，也出
 ### 同一段音频，两次解码
 
 两遍使用不同的提示，部分声学计算可以共享。在同一请求内复用完全相同的声学输入，完成后释放引用。A 组开启术语对照时，三轮 78 个请求的合计处理耗时从 28.253 秒降到 25.707 秒，**减少 9.01%**，进程专用显存的采样最高值增加约 32 MiB。合并 A 组、B 组和原声及四档噪声下的公开合成输入，逐条核对 **932 个配对请求**，文字、状态和选择理由全部一致。[查看实验条件、反例和复现命令](docs/36-asr-performance.md)。
+
+### 转写期间还能查看模型状态吗
+
+将 HTTP 状态检查和单模型推理解耦。模型一次处理一条语音，最多再等 3 条。CPU 和 GPU 分别进行 6 轮本机对照，每轮试 1、2、4 个并发请求。1 秒内成功的状态查询由 12/36 增至 **36/36**，84 个配对转写未发现输出差异。CPU 同时收到两条语音时，音频往返 P95 反而有所上升。[查看模型加载、排队和端口响应时间](docs/37-asr-serving.md)。
 
 ## 复查一组公开实验
 
@@ -81,7 +85,7 @@ flowchart LR
 | [状态一致性](services/api/repository.py) | 先保存确认稿，再按作答 ID 关联原音。SQLite 事务和版本校验防止重复推进，浏览器暂存待传副本七天。 |
 | [上下文编译](src/interview_data_factory/asr_context.py) | 按显式确认、当前题目、项目描述排序。分开校验原文证据、请求内容和有效解码输入，支持缓存到期后的补转。 |
 | [本地识别](src/interview_data_factory/local_whisper.py) | CTranslate2 推理，校验离线快照和提示词预算。双遍识别可在单请求内复用完全相同的声学特征、语言判定和编码结果。增强失败时保留普通稿。 |
-| [服务观测](src/interview_data_factory/asr_service.py) | 模型状态页展示设备、精度、最近 100 个片段的时延分位数、失败数和增强回退数。计时窗口无音频、文字和请求标识。 |
+| [服务观测](src/interview_data_factory/asr_service.py) | 模型状态页展示设备、精度、队列占用、最近 100 个片段的排队与转写时间、失败数和增强回退数。计时窗口无音频、文字和请求标识。 |
 | [追问和回退](services/api/follow_up_v2.py) | 对照确认稿检查原文引用，处理证据不足、错引、超时。真实语言模型和语音合成服务需另行配置。 |
 | [配对评测](scripts/asr_whisper_eval.py) | 推理和评分分开。检查模型、录音、策略及配置一致性，保留失败样本，拒绝缺失对照。 |
 
@@ -96,6 +100,6 @@ npm.cmd --prefix apps/web run build
 npm.cmd --prefix apps/web run test:browser
 ```
 
-公开副本可运行 197 项 Python 回归、5 项合成 HTTP 检查和 21 个 Edge 浏览器场景。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
+公开副本可运行 205 项 Python 回归、5 项合成 HTTP 检查和 21 个 Edge 浏览器场景。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
 
 仓库提供示例题目、通用演示词表和合成测试生成器。原始录音、采集资料、训练与测试语料、人工标注、逐条预测、模型、个人简历和密钥均留在本地。请仅在回环地址使用开发服务。不要公开运行目录、浏览器存储或包含个人资料的截图。

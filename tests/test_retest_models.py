@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from services.api.model_adapters import LocalHTTPASRAdapter, ModelRegistry, ModelUnavailable
+from services.api.model_adapters import ASRIntegrationError, LocalHTTPASRAdapter, ModelRegistry, ModelUnavailable
 from services.api.settings import Settings, validate_loopback_url
 
 
@@ -41,6 +41,32 @@ class ModelAdapterTests(unittest.TestCase):
             validate_loopback_url("http://127.0.0.1:9000/", "TEST_MODEL_URL"),
             "http://127.0.0.1:9000",
         )
+
+    def test_concurrent_probe_keeps_only_bounded_queue_metrics(self):
+        adapter = LocalHTTPASRAdapter("http://127.0.0.1:8766", Path("."))
+        queue = {"active": 1, "waiting": 1, "max_waiting": 3, "rejected": 1, "trace": "hidden"}
+        recent = {"samples": 2, "failed": 0, "fallbacks": 0, "p50_ms": 10, "p95_ms": 20,
+                  "queue_p50_ms": 1, "queue_p95_ms": 15}
+        health = {"queue": queue, "recent": recent}
+        with patch.object(adapter, "_health", return_value=health):
+            probe = adapter.probe()
+            self.assertEqual(probe["queue"]["waiting"], 1)
+            self.assertEqual(probe["recent"]["queue_p95_ms"], 15)
+            self.assertNotIn("hidden", str(probe))
+            for key, value in (("active", False), ("active", 0), ("waiting", 4), ("max_waiting", 9),
+                               ("waiting", -1), ("rejected", 2**31), ("rejected", "2")):
+                with self.subTest(key=key, value=value), patch.dict(queue, {key: value}):
+                    self.assertNotIn("queue", adapter.probe())
+                    self.assertNotIn("queue_p50_ms", adapter.probe()["recent"])
+                    with self.assertRaises(ASRIntegrationError):
+                        adapter._check_retry_ready()
+            for value in (False, 0, float("nan"), float("inf"), -1, "45"):
+                with self.subTest(value=value), patch.dict(recent, {"queue_p95_ms": value}):
+                    result = adapter.probe()["recent"]
+                    self.assertNotIn("queue_p50_ms", result)
+                    self.assertEqual(result["samples"], 2)
+        with patch.object(adapter, "_health", return_value={"status": "ready"}):
+            adapter._check_retry_ready()
 
     def test_health_check_distinguishes_fixture_and_does_not_forward_upstream_data(self):
         adapter = LocalHTTPASRAdapter("http://127.0.0.1:8766", Path("."))
