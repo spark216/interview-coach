@@ -87,6 +87,12 @@ async function main() {
     assert.equal(metrics.failed, 0);
     assert.equal(metrics.fallbacks, 0);
     assert.ok(metrics.p95_ms >= metrics.p50_ms && metrics.p50_ms > 0);
+    assert.ok(metrics.encoder_calls > 0);
+    const reuse = process.env.RETEST_WHISPER_REUSE || (gpu ? 'frontend' : 'none');
+    assert.equal(metrics.feature_reuses, reuse === 'frontend' ? 1 : 0);
+    assert.equal(metrics.language_reuses, reuse === 'frontend' ? 1 : 0);
+    assert.equal(metrics.encoder_reuses > 0, reuse !== 'none');
+    await page.locator('.encoder-totals').waitFor();
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
       if (width < 900) {

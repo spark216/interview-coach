@@ -4,12 +4,15 @@ Model libraries are optional. Importing this module does not initialize CUDA.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import wave
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from .common import sha256_file
 from .context_decoding import ContextASREngine
@@ -28,6 +31,8 @@ class DecodeSettings:
     precision: str = "int8"
     beam_size: int = 5
     speech_gate: bool = True
+    reuse_encoder: bool = False
+    reuse_frontend: bool = False
 
     def __post_init__(self) -> None:
         if self.device not in PRECISIONS or self.precision not in PRECISIONS[self.device]:
@@ -36,6 +41,10 @@ class DecodeSettings:
             raise ValueError("beam_size must be between 1 and 10")
         if type(self.speech_gate) is not bool:
             raise ValueError("speech_gate must be boolean")
+        if type(self.reuse_encoder) is not bool:
+            raise ValueError("reuse_encoder must be boolean")
+        if type(self.reuse_frontend) is not bool or (self.reuse_frontend and not self.reuse_encoder):
+            raise ValueError("Frontend reuse requires request-scoped encoder reuse")
 
     def describe(self) -> dict:
         return {**asdict(self), "temperature": 0.0, "condition_on_previous_text": False,
@@ -84,11 +93,98 @@ def has_speech(path: Path) -> bool:
     return bool(get_speech_timestamps(samples, VadOptions(min_speech_duration_ms=100)))
 
 
+@dataclass
+class EncoderStats:
+    calls: int = 0
+    hits: int = 0
+    windows: dict = field(default_factory=dict, repr=False)
+    frontend: dict = field(default_factory=dict, repr=False)
+    feature_hits: int = 0
+    language_hits: int = 0
+
+    def counts(self) -> dict[str, int]:
+        return {"encoder_calls": self.calls, "encoder_reuses": self.hits,
+                "feature_reuses": self.feature_hits, "language_reuses": self.language_hits}
+
+
+class RequestEncoder:
+    """Reuse only identical Mel inputs inside one synchronous transcription.
+
+    The detector and segment generator can see different final frames. Neither
+    a path nor the segment index alone identifies an encoder input. Keep at most
+    two windows, compare the full bytes, and discard them even on cancellation.
+    """
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self._state: ContextVar[EncoderStats | None] = ContextVar("whisper_request", default=None)
+
+    @contextmanager
+    def scope(self) -> Iterator[EncoderStats]:
+        state = EncoderStats()
+        token = self._state.set(state)
+        try:
+            yield state
+        finally:
+            state.windows.clear()
+            state.frontend.clear()
+            self._state.reset(token)
+
+    def transform(self, kind: str, data: Any, compute: Callable) -> Any:
+        """Memoize one default transform of each kind. Returns a private copy."""
+        state = self._state.get()
+        if state is None or not self.enabled or not 0 < data.nbytes <= 2 * 1024 * 1024:
+            return compute()
+        if kind not in ("features", "language"):
+            raise ValueError("Unknown frontend transform")
+        key = (data.shape, data.dtype.str, data.tobytes(order="C"))
+        existing = state.frontend.get(kind)
+        if existing is not None and existing[0] == key:
+            if kind == "features":
+                state.feature_hits += 1
+            else:
+                state.language_hits += 1
+            return copy.deepcopy(existing[1])
+        result = compute()
+        state.frontend[kind] = (key, copy.deepcopy(result))
+        return result
+
+    def encode(self, features: Any, compute: Callable) -> Any:
+        state = self._state.get()
+        if state is None:
+            return compute(features)
+        key = None
+        if self.enabled and 0 < features.nbytes <= 2 * 1024 * 1024:
+            key = (features.shape, features.dtype.str, features.tobytes(order="C"))
+            if key in state.windows:
+                state.hits += 1
+                return state.windows[key]
+        state.calls += 1
+        encoded = compute(features)
+        if key is not None and len(state.windows) < 2:
+            state.windows[key] = encoded
+        return encoded
+
+
+class ScopedFeatures:
+    def __init__(self, extractor: Any, encoder: RequestEncoder):
+        self.extractor, self.encoder = extractor, encoder
+
+    def __getattr__(self, name):
+        return getattr(self.extractor, name)
+
+    def __call__(self, waveform, *args, **kwargs):
+        if args or kwargs not in ({}, {"chunk_length": None}):
+            return self.extractor(waveform, *args, **kwargs)
+        return self.encoder.transform("features", waveform, lambda: self.extractor(waveform, **kwargs))
+
+
 class FasterWhisperDecoder:
     model_id = "faster-whisper"
 
-    def __init__(self, model: Any, revision: str, settings: DecodeSettings):
+    def __init__(self, model: Any, revision: str, settings: DecodeSettings,
+                 encoder: RequestEncoder | None = None):
         self.model, self.revision, self.settings = model, revision, settings
+        self.encoder = encoder or RequestEncoder(settings.reuse_encoder)
 
     def decode(self, path: Path, *, language: str | None = None,
                hotwords: tuple[str, ...] = (), prompt: str = "") -> dict[str, str]:
@@ -121,11 +217,37 @@ def load_decoder(directory: Path, settings: DecodeSettings) -> FasterWhisperDeco
         raise RuntimeError("CUDA unavailable. Use the CPU launcher or check NVIDIA drivers.")
     if settings.precision not in ctranslate2.get_supported_compute_types(settings.device):
         raise RuntimeError("Requested compute type is unavailable on this device")
-    model = WhisperModel(str(directory), device=settings.device, compute_type=settings.precision,
-                         cpu_threads=4, num_workers=1, local_files_only=True)
-    return FasterWhisperDecoder(model, revision, settings)
+    encoder = RequestEncoder(settings.reuse_encoder)
+
+    class ScopedWhisperModel(WhisperModel):
+        def encode(self, features):
+            return encoder.encode(features, super().encode)
+
+        def detect_language(self, *args, **kwargs):
+            detect = super().detect_language
+            if (settings.reuse_frontend and not args and kwargs.get("features") is not None
+                    and set(kwargs) == {"features", "language_detection_segments", "language_detection_threshold"}
+                    and kwargs["language_detection_segments"] == 1 and kwargs["language_detection_threshold"] == .5):
+                return encoder.transform("language", kwargs["features"], lambda: detect(**kwargs))
+            return detect(*args, **kwargs)
+
+    model = ScopedWhisperModel(str(directory), device=settings.device, compute_type=settings.precision,
+                               cpu_threads=4, num_workers=1, local_files_only=True)
+    if settings.reuse_frontend:
+        model.feature_extractor = ScopedFeatures(model.feature_extractor, encoder)
+    return FasterWhisperDecoder(model, revision, settings, encoder)
+
+
+class LocalWhisperEngine(ContextASREngine):
+    decoder: FasterWhisperDecoder
+
+    def transcribe(self, **kwargs) -> dict:
+        with self.decoder.encoder.scope() as stats:
+            result = super().transcribe(**kwargs)
+            result.update(stats.counts())
+            return result
 
 
 def make_engine(runtime: Path, decoder: FasterWhisperDecoder) -> ContextASREngine:
-    return ContextASREngine(runtime, decoder, mode="whisper_prompt",
-                            speech_gate=has_speech if decoder.settings.speech_gate else None)
+    return LocalWhisperEngine(runtime, decoder, mode="whisper_prompt",
+                              speech_gate=has_speech if decoder.settings.speech_gate else None)

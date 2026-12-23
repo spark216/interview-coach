@@ -54,7 +54,8 @@ def create_server(
 ) -> HTTPServer:
     # The single-process HTTPServer serializes requests. Keep only bounded timings
     # and result flags, never request identifiers, profile hashes or transcripts.
-    recent: deque[tuple[float, bool, bool]] = deque(maxlen=100)
+    counter_keys = ("encoder_calls", "encoder_reuses", "feature_reuses", "language_reuses")
+    recent: deque[tuple[float, bool, bool, dict[str, int]]] = deque(maxlen=100)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self) -> None:
@@ -98,6 +99,8 @@ def create_server(
                     "failed": sum(row[1] for row in recent),
                     "fallbacks": sum(row[2] for row in recent),
                 }
+                if all(row[3] for row in recent):
+                    payload["recent"].update({key: sum(row[3][key] for row in recent) for key in counter_keys})
             self.respond(200, payload)
 
         def do_POST(self) -> None:
@@ -171,9 +174,12 @@ def create_server(
                     started = time.perf_counter()
                     result = router.transcribe(audio_path=path, **metadata,
                                                **({"context": context} if context is not None else {}))
-                    recent.append((round((time.perf_counter() - started) * 1000, 1),
-                                   result["status"] == "failed",
-                                   result.get("context_decision") == "context_decode_failed_keep_unbiased"))
+                    elapsed = round((time.perf_counter() - started) * 1000, 1)
+                    counters = {key: result.get(key) for key in counter_keys}
+                    if not all(type(n) is int and 0 <= n <= 10000 for n in counters.values()):
+                        counters = {}
+                    recent.append((elapsed, result["status"] == "failed",
+                                   result.get("context_decision") == "context_decode_failed_keep_unbiased", counters))
             except (TypeError, ValueError, EOFError, wave.Error):
                 return self.respond(400, {"error": "invalid_wav_segment"})
             except OSError:

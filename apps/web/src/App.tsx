@@ -8,6 +8,7 @@ import { SessionPage } from './pages/SessionPage';
 import { ReviewsPage } from './pages/ReviewsPage';
 import { ReviewDetailPage } from './pages/ReviewDetailPage';
 import { ModelsPage } from './pages/ModelsPage';
+import { BenchmarksPage } from './pages/BenchmarksPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 export default function App() {
@@ -21,6 +22,7 @@ export default function App() {
         <Route path="reviews" element={<ReviewsPage />} />
         <Route path="reviews/:sessionId" element={<ReviewDetailPage />} />
         <Route path="models" element={<ModelsPage />} />
+        <Route path="benchmarks" element={<BenchmarksPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
       <Route path="sessions/:sessionId" element={<SessionPage />} />

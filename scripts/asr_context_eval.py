@@ -17,6 +17,7 @@ import statistics
 import sys
 import unicodedata
 from collections import Counter, defaultdict
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -138,6 +139,13 @@ def prepare(config_path: Path, output: Path, *, arms: tuple[str, ...] | None = N
             build_fn: Callable | None = None) -> dict:
     config = json.loads(config_path.read_text(encoding="utf-8"))
     selected = tuple(arms or config.get("default_arms", DEFAULT_ARMS))
+    if config.get("catalog_profile") not in (None, "demo"):
+        raise ValueError("Unknown catalog profile")
+    if build_fn is None and config.get("catalog_profile") == "demo":
+        # Make the public example reproducible even in a development checkout
+        # that also contains an unrelated, private terminology catalog.
+        from interview_data_factory.asr_context import DEMO_CATALOG, build_context
+        build_fn = partial(build_context, catalog_path=DEMO_CATALOG)
     # Build and freeze context with no access to config['items'].
     context_rows = compile_context_arms(config["contexts"], config["distractor_pool"],
                                         arms=selected, build_fn=build_fn)
@@ -271,6 +279,7 @@ def _aggregate(rows: list[dict]) -> dict:
             "unspoken_term_case_insertion_rate": rate("unspoken_term_case_insertions", "unspoken_term_case_opportunities"),
             "distractor_case_insertion_rate": rate("distractor_case_insertions", "distractor_case_opportunities"),
             "nonspeech_nonempty_rate": rate("nonspeech_nonempty", "nonspeech_cases"),
+            "speech_silence_rate": rate("speech_marked_silent", "speech_cases"),
             "decode_p50_s": statistics.median(latencies) if latencies else None,
             "decode_p95_s": _percentile(latencies, .95),
             "latency_samples": len(latencies),
@@ -391,6 +400,8 @@ def score_predictions(references: list[dict], predictions: list[dict], context_a
                   "distractor_case_insertions": sum(t.startswith("distractor_") and ref_counts[t] == 0 and hyp_counts[t] > 0 for t in tracked),
                   "nonspeech_cases": int(language == "none"),
                   "nonspeech_nonempty": int(language == "none" and bool(hypothesis.strip())),
+                  "speech_cases": int(language != "none"),
+                  "speech_marked_silent": int(language != "none" and status == "silence"),
                   "failed_predictions": int(status == "failed"),
                   "timed_audio_s": reference.get("duration_s", 0) if latency is not None else 0}
         grouped[model_id, arm].append({"case_id": case_id, "source_id": reference["source_id"],
@@ -401,6 +412,10 @@ def score_predictions(references: list[dict], predictions: list[dict], context_a
     if not revisions:
         raise ValueError("Empty prediction set")
     for model_id in revisions:
+        # Within one model report, reject decoding drift even when both arms
+        # of a single case were changed in the same way.
+        if len({row["decoding_hash"] for arm in required_arms for row in grouped[model_id, arm]}) != 1:
+            raise ValueError("A model report cannot mix non-context decoding settings")
         for case_id in refs:
             hashes, decodings = set(), set()
             for arm in required_arms:

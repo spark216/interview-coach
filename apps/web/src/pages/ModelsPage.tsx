@@ -33,6 +33,8 @@ export function ModelsPage() {
               <div><dt>转写失败</dt><dd>{recent.failed} <small>次</small></dd></div>
               <div><dt>增强失败后回退</dt><dd>{recent.fallbacks} <small>次</small></dd></div>
             </dl>
+            {recent.compute && <p className="encoder-totals">编码器执行 {recent.compute.calls} 次，复用编码结果 {recent.compute.reused} 次。
+              同一片段内还复用了 {recent.compute.features} 次声学特征和 {recent.compute.languages} 次语言判定。不同请求之间不共享这些结果。</p>}
           </> : <p>服务已连接，暂无计时数据。完成一次转写后刷新此页。</p>}
         </section>
       )}

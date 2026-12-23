@@ -57,6 +57,13 @@ class ModelAdapterTests(unittest.TestCase):
             self.assertTrue(result["ready"])
             self.assertEqual(result["recent"]["p95_ms"], 20)
             self.assertNotIn("hidden", str(result))
+            compute = {"encoder_calls": 5, "encoder_reuses": 4, "feature_reuses": 2, "language_reuses": 1}
+            with patch.dict(health["recent"], compute):
+                self.assertEqual(adapter.probe()["recent"]["encoder_calls"], 5)
+                self.assertNotIn("trace", adapter.probe()["recent"])
+                for invalid in (-1, 1_000_000, False, "4", 0.25):
+                    with patch.dict(health["recent"], {"feature_reuses": invalid}):
+                        self.assertNotIn("encoder_calls", adapter.probe()["recent"])
             for key, value in (("samples", True), ("failed", -1), ("p95_ms", float("nan")),
                                ("p50_ms", 999), ("fallbacks", 5)):
                 with self.subTest(key=key), patch.dict(health["recent"], {key: value}):

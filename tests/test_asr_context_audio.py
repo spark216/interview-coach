@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import struct
 import sys
 import tempfile
 import unittest
@@ -10,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.asr_context_audio import bind_audio, sha
+from scripts.asr_context_audio import bind_audio, noisy_pcm16, sha
 
 
 class ContextAudioBindingTests(unittest.TestCase):
@@ -59,6 +61,65 @@ class ContextAudioBindingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bind_audio(self.source, self.prepared, output)
         self.assertFalse(output.exists())
+
+    def test_noise_snr_is_measured_after_rounding_and_gain_does_not_clip(self):
+        original = [30000 if i % 2 else -30000 for i in range(1600)]
+        raw = struct.pack('<1600h', *original)
+        for db in (-5, 0, 10, 20, 30):
+            with self.subTest(db=db):
+                output, stats = noisy_pcm16(raw, 'case', db)
+                mixed = struct.unpack('<1600h', output)
+                self.assertLessEqual(max(map(abs, mixed)), 32000)
+                gain = stats['gain']
+                self.assertGreater(gain, 0)
+                self.assertLessEqual(gain, 1)
+                signal = sum((s * gain) ** 2 for s in original)
+                residual = sum((m - s * gain) ** 2 for m, s in zip(mixed, original))
+                self.assertAlmostEqual(10 * math.log10(signal / residual), db, delta=.1)
+
+    def test_snr_levels_share_a_noise_draw_and_different_cases_are_independent(self):
+        raw = struct.pack('<1600h', *([4000] * 1600))
+        loud, _ = noisy_pcm16(raw, 'a', 0)
+        quiet, _ = noisy_pcm16(raw, 'a', 20)
+        self.assertEqual(loud, noisy_pcm16(raw, 'a', 0)[0])
+        self.assertNotEqual(loud, noisy_pcm16(raw, 'b', 0)[0])
+        for low, high in zip(struct.unpack('<1600h', quiet), struct.unpack('<1600h', loud)):
+            self.assertAlmostEqual((low - 4000) * 10, high - 4000, delta=6)
+        for invalid in (True, -6, 31, 1.25):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                noisy_pcm16(raw, 'test', invalid)
+        with self.assertRaises(ValueError):
+            noisy_pcm16(bytes(len(raw)), 'silence', 10)
+
+    def test_noise_keeps_audio_controls_unchanged_and_requires_synthetic_split(self):
+        with self.assertRaisesRegex(ValueError, 'synthetic development'):
+            bind_audio(self.source, self.prepared, self.root / 'missing', snr_db=10)
+        self.rows[0]['split'] = 'test'
+        self.write_source()
+        with self.assertRaisesRegex(ValueError, 'synthetic development'):
+            bind_audio(self.source, self.prepared, self.root / 'test', snr_db=10)
+        path = self.source / 'speech.wav'
+        with wave.open(str(path), 'wb') as wav:
+            wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(struct.pack('<h', 5000) * 1600)
+        self.rows[0].update(split='synthetic_dev', sha256=sha(path))
+        self.write_source()
+        clean, noisy = self.root / 'clean', self.root / 'noisy'
+        bind_audio(self.source, self.prepared, clean)
+        audit = bind_audio(self.source, self.prepared, noisy, snr_db=10)
+        self.assertLessEqual(audit['noise']['max_snr_error_db'], .1)
+        manifest = (noisy / 'audio_manifest.jsonl').read_text('utf-8')
+        self.assertNotIn('PRIVATE_TTS_PROMPT', manifest)
+        for record in [json.loads(line) for line in manifest.splitlines()]:
+            source_hash = sha(clean / record['path'])
+            if record['audio_source'] == 'known_no_speech':
+                self.assertEqual(source_hash, record['audio_sha256'])
+                self.assertNotIn('snr_db', record)
+            else:
+                self.assertNotEqual(source_hash, record['audio_sha256'])
+                self.assertEqual(source_hash, record['clean_sha256'])
+                self.assertEqual(source_hash, sha(path))
+                self.assertEqual(record['snr_db'], 10)
 
     def test_modified_registry_and_audio_fail_hash_checks(self):
         (self.source / 'speech.wav').write_bytes(b'changed')

@@ -30,7 +30,7 @@ def example_config() -> dict:
                       "audio_control": kind, "duration_s": 5})
     pool = ["SQLite", "Nginx", "RabbitMQ"]
     terms.extend({"id": "distractor_" + word.lower(), "aliases": [word]} for word in pool)
-    return {"version": "synthetic-smoke-v1", "contexts": contexts, "terms": terms,
+    return {"version": "synthetic-smoke-v1", "catalog_profile": "demo", "contexts": contexts, "terms": terms,
             "items": items, "distractor_pool": pool, "voices": {"en": "en-US", "zh": "zh-CN"}}
 
 

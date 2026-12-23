@@ -324,8 +324,12 @@ export function normalizeModels(input: unknown): ModelStatus[] {
     const metrics = dict(raw.recent);
     const [samples, p50, p95, failed, fallbacks] = ['samples', 'p50_ms', 'p95_ms', 'failed', 'fallbacks']
       .map(key => optionalNumber(metrics[key]));
+    const [calls, reused, features, languages] = ['encoder_calls', 'encoder_reuses', 'feature_reuses', 'language_reuses']
+      .map(key => optionalNumber(metrics[key]));
+    const compute = calls !== null && reused !== null && features !== null && languages !== null
+      ? { calls, reused, features, languages } : undefined;
     const recent = samples && p50 !== null && p95 !== null && failed !== null && fallbacks !== null
-      ? { samples, p50, p95, failed, fallbacks } : undefined;
+      ? { samples, p50, p95, failed, fallbacks, compute } : undefined;
     return {
       id: optionalText(raw.id, raw.capability, raw.kind, raw.name, String(index)),
       name: optionalText(raw.name, raw.purpose, raw.label, raw.kind, raw.capability, '未命名模型'),

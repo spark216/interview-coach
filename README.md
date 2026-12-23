@@ -4,7 +4,7 @@
 
 把一段中英文面试回答变成可以回听、修订和复盘的记录。录音留在本机，语音识别只生成草稿。追问引用已经确认的回答，识别中断时可以单独补转失败的片段。
 
-**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [工程取舍](docs/34-context-asr-portfolio.md)
+**[观看 3 分 48 秒字幕演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [工程取舍](docs/34-context-asr-portfolio.md)
 
 视频为 1080p 无声预录演示，使用预置交互。术语树动画、逐字返回和示例追问用于说明操作流程。当前可运行的本机语音识别在录音结束后按片段处理。可直接[打开仓库内的 MP4](docs/demo/lingxi-captioned.mp4)。
 
@@ -27,6 +27,16 @@
 | B · 另两种声音，48 条语音和 2 条对照 | 17/41 → **24/41** | 19.06% → **17.50%** | 0/309 → 0/309 |
 
 A 组参与了规则调试。直接采用提示词结果可命中 46/62，也出现了 2 次未说术语误插入。双遍校验保留了更多普通草稿，代价是术语命中减少、计算量增加。B 组在规则修改后另行生成。参考文本来自合成脚本，不能由此推断真人面试准确率。详细分母、速度和限制见[本机对照实验](docs/35-local-whisper.md)。
+
+### 同一段音频，两次解码
+
+两遍使用不同的提示，部分声学计算可以共享。在同一请求内复用完全相同的声学输入，完成后释放引用。A 组开启术语对照时，三轮 78 个请求的合计处理耗时从 28.253 秒降到 25.707 秒，**减少 9.01%**，进程专用显存的采样最高值增加约 32 MiB。合并 A 组、B 组和原声及四档噪声下的公开合成输入，逐条核对 **932 个配对请求**，文字、状态和选择理由全部一致。[查看实验条件、反例和复现命令](docs/36-asr-performance.md)。
+
+## 复查一组公开实验
+
+启动后打开「[语音评测](http://127.0.0.1:5173/benchmarks)」。选择原始音频或 20、10、0、−5 dB，比较普通解码、直接提示和双遍校验的错误率、术语命中与 P95。展示的数据来自一组单独生成的公开例句。
+
+例如，0 dB 时直接提示和双遍校验都有 131 次编辑，但术语命中分别为 14/18 和 5/18。单个错误率无法说明哪些词被改对了。再用[同一套脚本](docs/35-local-whisper.md#reproduce)生成新的合成语音，导入本地评分报告检查结果。导入只在浏览器内处理。
 
 ## 快速体验
 
@@ -70,7 +80,7 @@ flowchart LR
 | [录音和恢复](apps/web/src/components/AsrDraftPanel.tsx) | 最长 120 秒，按停顿分为最多 30 秒的片段。重录丢弃过期请求，失败可补转。 |
 | [状态一致性](services/api/repository.py) | 先保存确认稿，再按作答 ID 关联原音。SQLite 事务和版本校验防止重复推进，浏览器暂存待传副本七天。 |
 | [上下文编译](src/interview_data_factory/asr_context.py) | 按显式确认、当前题目、项目描述排序。分开校验原文证据、请求内容和有效解码输入，支持缓存到期后的补转。 |
-| [本地识别](src/interview_data_factory/local_whisper.py) | CTranslate2 推理，校验离线快照和提示词预算。可选第二次解码失败时保留普通稿。 |
+| [本地识别](src/interview_data_factory/local_whisper.py) | CTranslate2 推理，校验离线快照和提示词预算。双遍识别可在单请求内复用完全相同的声学特征、语言判定和编码结果。增强失败时保留普通稿。 |
 | [服务观测](src/interview_data_factory/asr_service.py) | 模型状态页展示设备、精度、最近 100 个片段的时延分位数、失败数和增强回退数。计时窗口无音频、文字和请求标识。 |
 | [追问和回退](services/api/follow_up_v2.py) | 对照确认稿检查原文引用，处理证据不足、错引、超时。真实语言模型和语音合成服务需另行配置。 |
 | [配对评测](scripts/asr_whisper_eval.py) | 推理和评分分开。检查模型、录音、策略及配置一致性，保留失败样本，拒绝缺失对照。 |
@@ -86,6 +96,6 @@ npm.cmd --prefix apps/web run build
 npm.cmd --prefix apps/web run test:browser
 ```
 
-公开副本可运行 181 项 Python 回归、5 项合成 HTTP 检查和 17 个 Edge 浏览器场景。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
+公开副本可运行 197 项 Python 回归、5 项合成 HTTP 检查和 21 个 Edge 浏览器场景。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
 
 仓库提供示例题目、通用演示词表和合成测试生成器。原始录音、采集资料、训练与测试语料、人工标注、逐条预测、模型、个人简历和密钥均留在本地。请仅在回环地址使用开发服务。不要公开运行目录、浏览器存储或包含个人资料的截图。

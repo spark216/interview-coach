@@ -400,6 +400,7 @@ code { padding: 2px 5px; border-radius: 4px; color: #31478f; background: #edf0f8
 .asr-metrics dt { color: var(--muted); font-size: 13px; }
 .asr-metrics dd { color: var(--ink); margin: 4px 0 0; font-weight: 650; font-size: clamp(19px, 2.4vw, 27px); font-variant-numeric: tabular-nums; }
 .asr-metrics dd small { color: var(--muted); font-weight: 450; font-size: 13px; }
+.asr-metrics p.encoder-totals { padding-top: 15px; margin-top: 18px; border-top: 1px solid var(--line); }
 @media (max-width: 720px) {
   .asr-metrics { padding: 18px 14px; }
   .asr-metrics dl { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }

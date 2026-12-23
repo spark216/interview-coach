@@ -97,18 +97,22 @@ def load_jobs(prepared: Path, bound: Path) -> list[tuple[dict, dict, Path]]:
 def run_job(job: tuple[dict, dict, Path], engine, *, policy: str, settings_hash: str) -> dict:
     request, audio, path = job
     decoder = engine.decoder
+    counts = {"encoder_calls": 0, "encoder_reuses": 0, "feature_reuses": 0, "language_reuses": 0}
     started = time.perf_counter()
     try:
         if policy == "guarded":
             result = engine.transcribe(audio_path=path, segment_id=request["case_id"], context=wire(request))
             status, text = result["status"], result["text"]
             decision = result["context_decision"]
+            counts.update({key: result[key] for key in counts if key in result})
         elif policy == "direct":
             info = inspect_wav(path)
             if info["rms"] == 0 or (decoder.settings.speech_gate and not has_speech(path)):
                 status, text, decision = "silence", "", "silence_gate"
             else:
-                text = decoder.decode(path, prompt=request["whisper_prompt"])["text"]
+                with decoder.encoder.scope() as stats:
+                    text = decoder.decode(path, prompt=request["whisper_prompt"])["text"]
+                    counts = stats.counts()
                 status, decision = ("ok", "single_decode") if text else ("failed", "empty")
         else:
             raise AssertionError("Unexpected policy")
@@ -120,7 +124,7 @@ def run_job(job: tuple[dict, dict, Path], engine, *, policy: str, settings_hash:
     return {"case_id": request["case_id"], "arm": request["arm"], "model_id": decoder.model_id,
             "model_revision": decoder.revision, "audio_sha256": audio["audio_sha256"],
             "context_hash": request["context_hash"], "decoding_hash": settings_hash,
-            "status": status, "text": text, "decision": decision, "latency_s": elapsed}
+            "status": status, "text": text, "decision": decision, "latency_s": elapsed, **counts}
 
 
 def main() -> None:
@@ -134,13 +138,16 @@ def main() -> None:
     parser.add_argument("--beam-size", type=int, default=5)
     parser.add_argument("--policy", choices=("direct", "guarded"), default="guarded")
     parser.add_argument("--no-speech-gate", action="store_true")
+    parser.add_argument("--reuse-encoder", action="store_true", help="Reuse byte-identical Mel windows per request")
+    parser.add_argument("--reuse-frontend", action="store_true", help="Also reuse default features and language detection")
     parser.add_argument("--seed", type=int, default=20261209)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Use a new output directory for each run")
     jobs = load_jobs(args.prepared, args.bound)
     settings = DecodeSettings(args.device, args.precision or PRECISIONS[args.device][0],
-                              args.beam_size, not args.no_speech_gate)
+                              args.beam_size, not args.no_speech_gate, args.reuse_encoder or args.reuse_frontend,
+                              args.reuse_frontend)
     decoder = load_decoder(args.model_dir, settings)
     engine = make_engine(args.bound, decoder)
     config = {**settings.describe(), "language": "auto", "policy": args.policy,
@@ -154,17 +161,19 @@ def main() -> None:
         raise RuntimeError(f"Warm-up failed before the timed run: {warmup['decision']}")
     random.Random(args.seed).shuffle(jobs)
     args.output.mkdir(parents=True, exist_ok=False)
-    counts, decisions = Counter(), Counter()
+    counts, decisions, encoder = Counter(), Counter(), Counter()
     with (args.output / "predictions.jsonl").open("x", encoding="utf-8") as output:
         for job in jobs:
             result = run_job(job, engine, policy=args.policy, settings_hash=settings_hash)
             counts[result["status"]] += 1
             decisions[result["decision"]] += 1
+            encoder.update({key: result[key] for key in ("encoder_calls", "encoder_reuses",
+                                                          "feature_reuses", "language_reuses")})
             output.write(json.dumps(result, ensure_ascii=False, allow_nan=False) + "\n")
             output.flush()
     report = {"config": config, "decoding_hash": settings_hash, "model_revision": decoder.revision,
               "seed": args.seed, "warmup_s": warmup["latency_s"], "rows": len(jobs),
-              "statuses": counts, "decisions": decisions, "reference_accessed": False}
+              "statuses": counts, "decisions": decisions, **encoder, "reference_accessed": False}
     write_json(args.output / "run.json", report)
     print(json.dumps(report, ensure_ascii=False))
 

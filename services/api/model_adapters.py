@@ -231,6 +231,10 @@ class LocalHTTPASRAdapter:
                     and p50 <= p95):
                 result["recent"] = {"samples": samples, "p50_ms": p50, "p95_ms": p95,
                                     "failed": failed, "fallbacks": fallbacks}
+                counters = {key: metrics.get(key) for key in
+                            ("encoder_calls", "encoder_reuses", "feature_reuses", "language_reuses")}
+                if all(type(n) is int and 0 <= n <= 10000 * samples for n in counters.values()):
+                    result["recent"].update(counters)
         return result
 
     def _check_context_ready(self) -> None:

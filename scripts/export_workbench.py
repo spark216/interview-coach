@@ -11,6 +11,7 @@ FILES = (
     "docs/33-resume-context-asr.md",
     "docs/34-context-asr-portfolio.md",
     "docs/35-local-whisper.md",
+    "docs/36-asr-performance.md",
     "scripts/asr_context_audio.py",
     "scripts/asr_context_eval.py",
     "scripts/asr_context_plan.py",
@@ -29,6 +30,7 @@ FILES = (
     "scripts/asr_fixture_service.py",
     "scripts/asr_whisper_service.py",
     "scripts/asr_whisper_eval.py",
+    "scripts/asr_compare_runs.py",
     "scripts/synthetic_context_config.py",
     "scripts/make_asr_stress_speech.ps1",
     "services/api/requirements.asr.txt",
@@ -72,7 +74,8 @@ def main() -> None:
     with ZipFile(args.output, mode="x", compression=ZIP_DEFLATED) as archive:
         guide = quick_start.read_text(encoding="utf-8")
         archive.writestr("README.md", guide.replace("](../services/", "](services/")
-                         .replace("](35-local-whisper.md", "](docs/35-local-whisper.md"))
+                         .replace("](35-local-whisper.md", "](docs/35-local-whisper.md")
+                         .replace("](36-asr-performance.md", "](docs/36-asr-performance.md"))
         for path, name in sources:
             archive.write(path, name)
     print(f"Wrote {len(sources) + 1} entries to {args.output}")

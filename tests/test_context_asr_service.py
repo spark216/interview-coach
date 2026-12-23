@@ -28,6 +28,7 @@ class Engine:
                  'segment_id': request['segment_id']}
         if context:
             value.update(context_applied=True, context_hash=context['profile_hash'], context_version=CONTEXT_VERSION)
+        value.update(getattr(self, "counters", {}))
         return value
 
 
@@ -93,6 +94,19 @@ class ContextASRServiceTests(unittest.TestCase):
         self.assertLessEqual(recent["p50_ms"], recent["p95_ms"])
         for private in ("secret-id", "test-request", "Kubernetes", self.context["profile_hash"]):
             self.assertNotIn(private, json.dumps(health))
+
+    def test_recent_encoder_counters_are_bounded_and_keep_no_features(self):
+        self.engine.counters = {"encoder_calls": 2, "encoder_reuses": 1, "feature_reuses": 1,
+                                "language_reuses": 1, "features": "synthetic-do-not-copy"}
+        for _ in range(2):
+            self.request("POST", "/v1/transcribe/wav?segment_id=segment&request_id=request",
+                         {"Content-Type": "audio/wav"})
+        recent = self.request("GET", "/health")[1]["recent"]
+        self.assertEqual((recent["encoder_calls"], recent["encoder_reuses"]), (4, 2))
+        self.assertNotIn("features", recent)
+        self.engine.counters["encoder_calls"] = -1
+        self.request("POST", "/v1/transcribe/wav?segment_id=segment&request_id=request", {"Content-Type": "audio/wav"})
+        self.assertNotIn("encoder_calls", self.request("GET", "/health")[1]["recent"])
 
     def test_legacy_server_explicitly_rejects_context(self):
         with create_server(self.engine, 0, supports_context=False) as legacy:

@@ -8,6 +8,7 @@ const navigation: Array<{ to: string; label: string; icon: IconName; end?: boole
   { to: '/simulation', label: '规则模拟', icon: 'mic' },
   { to: '/reviews', label: '复盘成长', icon: 'history' },
   { to: '/models', label: '模型状态', icon: 'cpu' },
+  { to: '/benchmarks', label: '语音评测', icon: 'wave' },
 ];
 
 export function AppLayout() {

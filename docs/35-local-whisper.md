@@ -88,3 +88,37 @@ npm.cmd --prefix apps/web run test:browser:local-asr -- --cuda
 ```
 
 开发服务的「模型状态」展示最近 100 个请求的滚动时延和失败数。页面统计的是服务端处理时间，和上面的离线配对计时有不同边界。
+
+## 公开例句上的噪声对照
+
+工作台左侧的「语音评测」可切换下表五档条件，并按策略查看混合错误率、术语命中和单段 P95。这里是公开生成器的实测结果，和前面的 A、B 组分开统计。每格分别列出混合 TER 和术语命中次数。每档使用相同 24 条合成语音和 2 条无语音对照，参考词元 330 个，术语出现 18 次。
+
+| 条件 | 普通稿 | 直接提示 | 双遍校验 v2 |
+| --- | ---: | ---: | ---: |
+| 原始 | 10.30% · 8 | 11.52% · 12 | 10.30% · 8 |
+| 20 dB | 10.61% · 9 | 9.70% · 12 | 10.61% · 9 |
+| 10 dB | 12.12% · 8 | 11.21% · 16 | 12.12% · 8 |
+| 0 dB | 41.52% · 2 | 39.70% · 14 | 39.70% · 5 |
+| −5 dB | 66.97% · 0 | 59.09% · 9 | 66.36% · 1 |
+
+在 0 dB 上，后两种策略的编辑数相同，术语命中却相差 9 次。只看总错误率会遗漏这种差异。五档条件的每项策略均为 0/86 次未说术语误插入，24 条语音均未被判成静音。样例较简单，尤其缺少近音人名。直接提示在这一组中表现较强，A 组的误插入仍然说明需要保留风险提示。
+
+**同一段噪声的对照**　在 0 dB 组额外关闭整段语音检测。双遍识别在 5 秒纯噪声对照上产生 112 个词元，启用检测后这条返回空。24 条语音的转写与状态一致。计算包括无语音对照产生的插入时，总编辑数从 243 降至 131。只有这一条纯噪声负例，不能用它估计线上误报率。
+
+**加噪方法**　逐条按整段 PCM 功率计算，包括停顿。同一句的各个档位使用相同的正态白噪声序列，只调整幅度。为防峰值削波，必要时同时缩小语音和噪声。写回 PCM16 后按残差重测，误差超过 0.1 dB 会停止。无语音对照不参与混音，跨档位摘要保持一致。白噪声没有模拟多人抢话、混响或设备失真。
+
+### 本机复查
+
+先完成上方公开样例的推理与评分。在同一 PowerShell 终端执行下列命令，可检查 0 dB 的双遍校验。其他档位可把 `$snr` 改成 20、10 或 −5 的整数。每次给新的 `$target`，避免覆盖。
+
+```powershell
+$snr = 0
+$target = Join-Path $dir ("snr-" + $snr)
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_context_audio.py --source-dir "$dir/source" --prepared-dir "$dir/prepared" --output "$target/bound" --snr-db $snr
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_whisper_eval.py --prepared "$dir/prepared" --bound "$target/bound" --output "$target/guarded" --device $device --policy guarded
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_context_eval.py score --prepared "$dir/prepared" --audio-manifest "$target/bound/audio_manifest.jsonl" --predictions "$target/guarded/predictions.jsonl" --output "$target/guarded/report.json"
+```
+
+若要比较直接提示，保留 `bound`，推理改用 `--policy direct` 并换一个输出目录供推理与评分使用。若要检查无语音误报，使用 `--policy guarded --no-speech-gate`。实际数值可能随系统语音版本与设备变化。
+
+打开「语音评测」选择「导入本地报告」，读取 `"$target/guarded/report.json"`。仅支持单模型合成评测，大小不超过 2 MiB。页面检查配对分母、模型版本、计数和必要字段，只渲染固定标签及汇总数字，不发送导入请求，不显示源文件名。切走或刷新页面可恢复公开样例。相关词表的具体策略由同次实验的 `run.json` 记录。这里的“导入”用于本机复盘，请不要将评测文件推送到仓库。

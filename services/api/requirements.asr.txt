@@ -1,3 +1,10 @@
 # Optional local ASR runtime. Weights and host GPU libraries stay outside Git.
 faster-whisper==1.2.1
 ctranslate2==4.8.5
+# Tested frontend, tokenizer and VAD stack on the supported Windows interpreters.
+onnxruntime==1.32.0
+tokenizers==0.23.3
+numpy==2.4.6; python_version == '3.11'
+numpy==2.5.5; python_version == '3.12'
+av==18.1.1; python_version == '3.11'
+av==19.1.0; python_version == '3.12'

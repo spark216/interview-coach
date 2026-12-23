@@ -23,11 +23,17 @@ def main() -> None:
     parser.add_argument("--device", choices=PRECISIONS, default="cpu")
     parser.add_argument("--precision", help="Defaults to int8 on CPU and float16 on CUDA")
     parser.add_argument("--beam-size", type=int, default=5)
+    parser.add_argument("--reuse", choices=("none", "encoder", "frontend"),
+                        default=os.environ.get("RETEST_WHISPER_REUSE"),
+                        help="Scope repeated acoustic work to one request")
     parser.add_argument("--no-speech-gate", action="store_true", help="Only skip digitally silent WAVs")
     args = parser.parse_args()
     try:
+        mode = args.reuse or ("frontend" if args.device == "cuda" else "none")
+        if mode not in {"none", "encoder", "frontend"}:
+            raise ValueError("Invalid RETEST_WHISPER_REUSE mode")
         settings = DecodeSettings(args.device, args.precision or PRECISIONS[args.device][0],
-                                  args.beam_size, not args.no_speech_gate)
+                                  args.beam_size, not args.no_speech_gate, mode != "none", mode == "frontend")
         decoder = load_decoder(args.model_dir, settings)
     except (ImportError, ValueError, RuntimeError, OSError) as exc:
         parser.error(f"Cannot start local Whisper. Check the offline snapshot, ASR dependencies and device: {exc}")

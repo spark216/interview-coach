@@ -182,7 +182,8 @@ export interface ModelStatus {
   version: string;
   detail: string;
   checkedAt: string;
-  recent?: { samples: number; p50: number; p95: number; failed: number; fallbacks: number };
+  recent?: { samples: number; p50: number; p95: number; failed: number; fallbacks: number;
+    compute?: { calls: number; reused: number; features: number; languages: number } };
 }
 
 export interface AsrDraftSegment {

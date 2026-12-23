@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.synthetic_context_config import example_config
 from scripts.asr_context_eval import (
@@ -93,6 +94,21 @@ class ASRContextEvaluationTests(unittest.TestCase):
             self.assertEqual(len(result["tts_config_sha256"]), 64)
             with self.assertRaises(FileExistsError):
                 prepare(config_path, output, build_fn=fake_builder)
+
+    def test_public_generator_never_uses_a_private_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = example_config()
+            cfg = root / "config.json"
+            cfg.write_text(json.dumps(config), encoding="utf-8")
+            with patch("interview_data_factory.asr_context.DEFAULT_CATALOG", root / "absent.json"):
+                prepare(cfg, root / "prepared")
+            rows = (root / "prepared/context_arms.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual({json.loads(line)["catalog_version"] for line in rows}, {"public_demo_v1"})
+            config["catalog_profile"] = "unexpected"
+            cfg.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "catalog profile"):
+                prepare(cfg, root / "wrong")
 
     def test_prepare_rejects_implicit_or_conflicting_control_types_before_writing(self):
         original = example_config()
@@ -196,6 +212,29 @@ class ASRContextEvaluationTests(unittest.TestCase):
                     row["decoding_hash"] = value
                 with self.assertRaisesRegex(ValueError, "non-context decoding SHA-256"):
                     self.score(rows)
+
+    def test_one_pair_cannot_switch_decoding_settings_mid_report(self):
+        rows = copy.deepcopy(self.predictions)
+        for row in rows:
+            if row['case_id'] == 'b':
+                row['decoding_hash'] = stable_hash({'beams': 2})
+        with self.assertRaisesRegex(ValueError, 'decoding settings'):
+            self.score(rows)
+
+    def test_speech_marked_silent_is_distinct_from_failure_and_nonspeech(self):
+        rows = copy.deepcopy(self.predictions)
+        rows[0].update(status='silence', text='')
+        rows[2].update(status='failed', text='')
+        rows[4].update(status='silence', text='')
+        result = self.score(rows)
+        arm = next(row for row in result['results'] if row['arm'] == 'baseline')
+        metric = arm['overall']
+        self.assertEqual((metric['speech_cases'], metric['speech_marked_silent']), (2, 1))
+        self.assertEqual(metric['speech_silence_rate'], .5)
+        self.assertEqual((metric['nonspeech_cases'], metric['nonspeech_nonempty']), (1, 0))
+        self.assertEqual(metric['failed_predictions'], 1)
+        self.assertEqual(metric['token_edits'], metric['reference_tokens'])
+        self.assertIsNone(arm['by']['language']['none']['speech_silence_rate'])
 
     def test_failed_rows_are_penalized_instead_of_removed(self):
         rows = copy.deepcopy(self.predictions)

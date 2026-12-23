@@ -5,15 +5,18 @@ import json
 import tempfile
 import unittest
 import wave
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from interview_data_factory.local_whisper import (
-    DecodeSettings, FasterWhisperDecoder, make_engine, snapshot_revision,
+    DecodeSettings, FasterWhisperDecoder, RequestEncoder, ScopedFeatures, make_engine, snapshot_revision,
 )
 from scripts.asr_context_audio import bind_audio, sha
-from scripts.asr_context_eval import prepare, read_jsonl, write_json, write_jsonl
+from scripts.asr_context_eval import prepare, read_jsonl, stable_hash, write_json, write_jsonl
+from scripts.asr_compare_runs import compare
 from scripts.asr_whisper_eval import load_jobs, run_job
 from scripts.synthetic_context_config import example_config
 
@@ -22,6 +25,97 @@ def synthetic_wav(path):
     with wave.open(str(path), "wb") as output:
         output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         output.writeframes(b"\x01\x01" * 3200)
+
+
+class RequestEncoderTests(unittest.TestCase):
+    @staticmethod
+    def features(payload=b"abcd", shape=(1, 4), dtype="|u1"):
+        return SimpleNamespace(shape=shape, nbytes=len(payload), dtype=SimpleNamespace(str=dtype),
+                               tobytes=lambda order: bytes(payload))
+
+    def test_reuse_requires_identical_bytes_dtype_and_dimensions(self):
+        encoder = RequestEncoder(True)
+        compute = MagicMock(side_effect=lambda feat: object())
+        for difference in [self.features(b"abce"), self.features(shape=(2, 2)), self.features(dtype="|i1")]:
+            with encoder.scope() as state:
+                ref = encoder.encode(self.features(), compute)
+                self.assertIsNot(ref, encoder.encode(difference, compute))
+                self.assertIs(ref, encoder.encode(self.features(), compute))
+                self.assertEqual(state.counts(), {"encoder_calls": 2, "encoder_reuses": 1,
+                                                  "feature_reuses": 0, "language_reuses": 0})
+            self.assertFalse(state.windows)
+
+    def test_disabled_missing_and_oversize_scopes_bypass_reuse(self):
+        compute = MagicMock(side_effect=lambda feat: object())
+        encoder = RequestEncoder(False)
+        with encoder.scope() as state:
+            self.assertIsNot(encoder.encode(self.features(), compute), encoder.encode(self.features(), compute))
+            self.assertFalse(state.windows)
+        encoder = RequestEncoder(True)
+        self.assertIsNot(encoder.encode(self.features(), compute), encoder.encode(self.features(), compute))
+        with encoder.scope() as state:
+            large = self.features()
+            large.nbytes = 2 * 1024 * 1024 + 1
+            large.tobytes = MagicMock(side_effect=AssertionError("large input was serialized"))
+            encoder.encode(large, compute)
+            for value in range(4):
+                encoder.encode(self.features(bytes([value])), compute)
+            self.assertEqual(len(state.windows), 2)
+            self.assertEqual(state.calls, 5)
+        with self.assertRaises(ValueError):
+            DecodeSettings(reuse_encoder=1)
+
+    def test_error_drops_windows_and_nested_calls_restore_outer_scope(self):
+        encoder = RequestEncoder(True)
+        compute = MagicMock(side_effect=lambda feat: object())
+        with encoder.scope():
+            original = encoder.encode(self.features(), compute)
+            with self.assertRaises(RuntimeError), encoder.scope() as inner:
+                self.assertIsNot(original, encoder.encode(self.features(), compute))
+                raise RuntimeError("synthetic decode failure")
+            self.assertEqual(inner.windows, {})
+            self.assertIs(original, encoder.encode(self.features(), compute))
+        with encoder.scope():
+            self.assertIsNot(original, encoder.encode(self.features(), compute))
+
+    def test_overlapping_threads_do_not_share_encoder_outputs(self):
+        encoder, barrier = RequestEncoder(True), threading.Barrier(2, timeout=5)
+        def transcribe(_index):
+            with encoder.scope() as state:
+                first = encoder.encode(self.features(), lambda _: object())
+                barrier.wait()
+                self.assertIs(first, encoder.encode(self.features(), lambda _: object()))
+                self.assertEqual((state.calls, state.hits), (1, 1))
+                return first
+        with ThreadPoolExecutor(max_workers=2) as clients:
+            a, b = clients.map(transcribe, (0, 1))
+        self.assertIsNot(a, b)
+
+    def test_frontend_returns_separate_outputs_and_bypasses_nondefault_arguments(self):
+        encoder = RequestEncoder(True)
+        native = MagicMock(side_effect=lambda *a, **kw: [1, [2]])
+        native.hop_length = 160
+        wrapped = ScopedFeatures(native, encoder)
+        self.assertEqual(wrapped.hop_length, 160)
+        with encoder.scope() as state:
+            audio = self.features()
+            wrapped(audio)[1].clear()
+            second = wrapped(audio, chunk_length=None)
+            self.assertEqual(second, [1, [2]])
+            second.append(42)
+            self.assertEqual(wrapped(audio), [1, [2]])
+            wrapped(audio, padding=0)
+            wrapped(self.features(b"efgh"))
+            self.assertEqual((native.call_count, state.feature_hits), (3, 2))
+            detect = MagicMock(return_value=("en", .8, [("en", .8)]))
+            language = encoder.transform("language", audio, detect)
+            language[2].clear()
+            self.assertEqual(encoder.transform("language", audio, detect)[2], [("en", .8)])
+            self.assertEqual((detect.call_count, state.language_hits), (1, 1))
+            self.assertEqual(len(state.frontend), 2)
+        self.assertEqual(state.frontend, {})
+        with self.assertRaises(ValueError):
+            DecodeSettings(reuse_frontend=True)
 
 
 class LocalWhisperTests(unittest.TestCase):
@@ -41,6 +135,27 @@ class LocalWhisperTests(unittest.TestCase):
                      ("cpu", "int8", True), ("cpu", "int8", 0), ("cuda", "float16", 11)]:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 DecodeSettings(*args)
+
+    @patch("interview_data_factory.local_whisper.read_pcm")
+    def test_paired_inference_reuses_encoding_but_does_not_reuse_text(self, _pcm):
+        encoder = RequestEncoder(True)
+        decoder = FasterWhisperDecoder(self.model, "test", DecodeSettings(speech_gate=False, reuse_encoder=True), encoder)
+        engine = make_engine(self.root, decoder)
+        compute = MagicMock(side_effect=lambda _: object())
+        def transcribe(*_, **kwargs):
+            encoder.encode(RequestEncoderTests.features(), compute)
+            text = "corrected" if kwargs["initial_prompt"] else "original"
+            return [SimpleNamespace(text=text)], SimpleNamespace(language="en")
+        self.model.transcribe.side_effect = transcribe
+        context = {"version": "resume-context-v1", "profile_hash": "a"*64,
+                   "language_policy": "auto", "hotwords": ["Git"], "whisper_prompt": "Git"}
+        for _ in range(2):
+            result = engine.transcribe(audio_path=self.sample, segment_id="repeat", context=context)
+            self.assertTrue(result["context_decode_performed"])
+            self.assertEqual((result["encoder_calls"], result["encoder_reuses"]), (1, 1))
+            self.assertEqual(result["text"], "original")
+        self.assertEqual(compute.call_count, 2)
+        self.assertEqual(self.model.transcribe.call_count, 4)
 
     def test_snapshot_hash_binds_tokenizer_and_never_downloads_missing_files(self):
         for name in ("model.bin", "config.json", "vocabulary.txt"):
@@ -82,6 +197,56 @@ class LocalWhisperTests(unittest.TestCase):
         self.assertEqual(result["context_decision"], "context_decode_failed_keep_unbiased")
         self.assertEqual(result["text"], "one")
         self.model.transcribe.assert_called_once()
+
+
+class PairedRunTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.left, self.right = (Path(temp.name) / subdir for subdir in ('left', 'right'))
+        for folder in (self.left, self.right):
+            folder.mkdir()
+            config = {'device': 'cpu', 'reuse_encoder': folder == self.right, 'beam_size': 5}
+            run = {'model_revision': 'example', 'config': config, 'seed': 41, 'reference_accessed': False,
+                   'decoding_hash': stable_hash(config), 'rows': 2, 'statuses': {'ok': 2}, 'decisions': {'same': 2}}
+            write_json(folder / 'run.json', run)
+            self.rows = [{'model_id': 'demo', 'model_revision': 'example', 'case_id': 'synthetic-case',
+                          'arm': arm, 'text': 'SYNTHETIC_DO_NOT_PRINT', 'status': 'ok', 'decision': 'same',
+                          'context_hash': stable_hash(arm), 'audio_sha256': stable_hash('audio'),
+                          'decoding_hash': run['decoding_hash'], 'latency_s': .1 if folder == self.right else .2}
+                         for arm in ('baseline', 'grounded')]
+            write_jsonl(folder / 'predictions.jsonl', self.rows)
+
+    def test_paired_output_omits_text_and_flags_text_changes(self):
+        result = compare(self.left, self.right)
+        self.assertTrue(result['outputs_match'])
+        self.assertNotIn('SYNTHETIC_DO_NOT_PRINT', json.dumps(result))
+        self.assertAlmostEqual(result['arms']['grounded']['total_latency_reduction'], .5)
+        self.rows[1]['text'] = 'changed'
+        write_jsonl(self.right / 'predictions.jsonl', self.rows)
+        result = compare(self.left, self.right)
+        self.assertFalse(result['outputs_match'])
+        self.assertEqual(result['different_outputs'], 1)
+
+    def test_pair_comparison_rejects_changed_audio_or_incomplete_runs(self):
+        for bad in [self.rows[:-1], [*self.rows, self.rows[0]],
+                    [dict(self.rows[0], audio_sha256='d' * 64), self.rows[1]],
+                    [dict(self.rows[0], latency_s=-1), self.rows[1]]]:
+            write_jsonl(self.right / 'predictions.jsonl', bad)
+            with self.assertRaises(ValueError):
+                compare(self.left, self.right)
+
+    def test_pair_comparison_demands_identical_parameters_except_reuse(self):
+        metadata = self.right / 'run.json'
+        report = json.loads(metadata.read_text('utf-8'))
+        report['config']['beam_size'] = 1
+        report['decoding_hash'] = stable_hash(report['config'])
+        for row in self.rows:
+            row['decoding_hash'] = report['decoding_hash']
+        write_json(metadata, report)
+        write_jsonl(self.right / 'predictions.jsonl', self.rows)
+        with self.assertRaisesRegex(ValueError, 'decoding options'):
+            compare(self.left, self.right)
 
 
 class FrozenJobsTests(unittest.TestCase):
