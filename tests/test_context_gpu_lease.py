@@ -52,8 +52,14 @@ class ContextGPULeaseTests(unittest.TestCase):
                 self.assertEqual(admitted["samples"], 5)
                 self.assertEqual(admitted["gpu_uuid"], "GPU-bbb")
                 self.assertEqual(os.environ["CUDA_VISIBLE_DEVICES"], "GPU-bbb")
-                for name in lease._ENV_DIRS:
-                    self.assertTrue(Path(os.environ[name]).is_relative_to(self.runtime))
+                # A Windows runner may supply TEMP using an 8.3 alias. Compare
+                # existing directories in the same canonical namespace.
+                runtime = self.runtime.resolve(strict=True)
+                for name, subdir in lease._ENV_DIRS.items():
+                    with self.subTest(cache=name):
+                        actual = Path(os.environ[name]).resolve(strict=True)
+                        self.assertTrue(actual.is_relative_to(runtime))
+                        self.assertEqual(actual, runtime / "model_cache" / subdir)
                 self.assertTrue(sys.dont_write_bytecode)
             self.assertEqual(query.call_count, 7)  # discovery, five admission checks, exit snapshot
         self.open_lock.assert_called_once_with("GPU-bbb")
