@@ -4,12 +4,16 @@ import asyncio
 import secrets
 import tempfile
 import uuid
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from interview_data_factory.common import ensure_local_path
+from interview_data_factory.asr_context_transport import CONTEXT_VERSION, effective_context_hash, encode_context_header, validate_wire_context
 from starlette.concurrency import run_in_threadpool
 
 from .audio import AudioValidationError, audio_file_response, save_audio_upload, save_upload_to_directory
@@ -22,6 +26,8 @@ from .repository import Repository, RepositoryError
 from .question_audio import LocalQuestionAudio, QuestionAudioUnavailable
 from .schemas import (
     ASRInvokeInput,
+    ASRContextInput,
+    ASRTermCandidateInput,
     LLMInvokeInput,
     PracticeAttemptInput,
     ReviewInput,
@@ -60,6 +66,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             question_audio=render_question is not None)
     models = ModelRegistry(settings)
     asr_slots = asyncio.Semaphore(2)
+    # Only selected terminology is cached. Original resumes and evidence stay in
+    # the preview request/response and are never attached to a saved answer.
+    context_cache: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+    context_lock = threading.Lock()
+    context_ttl_s = 2 * 60 * 60
+
+    def get_context(context_id: str | None):
+        if context_id is None:
+            return None
+        if not isinstance(context_id, str) or len(context_id) != 32:
+            raise ASRIntegrationError("asr_context_expired", 409, "术语上下文已失效，请重新预览简历术语后生成草稿")
+        with context_lock:
+            entry = context_cache.get(context_id)
+            if entry is None or entry[0] <= time.monotonic():
+                context_cache.pop(context_id, None)
+                raise ASRIntegrationError("asr_context_expired", 409, "术语上下文已过期或服务已重启，请重新预览简历术语")
+            context_cache.move_to_end(context_id)
+            return validate_wire_context(entry[1])
     app = FastAPI(title="Retest Coach MVP", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -131,7 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/models/status")
     def model_status():
-        return models.status()
+        return models.status(probe_asr=True)
 
     @app.get("/api/dashboard")
     def dashboard():
@@ -228,7 +252,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def report(session_id: str):
         return repository.report(session_id)
 
-    async def run_asr_draft(file: UploadFile, *, segmented: bool = False, segment_id: str | None = None):
+    @app.post("/api/asr/context")
+    def preview_asr_context(payload: ASRContextInput):
+        from interview_data_factory.asr_context import DEMO_CATALOG, build_context
+        candidates = [candidate.model_dump(exclude_none=True) for candidate in payload.llm_candidates]
+        agent_status = "catalog_only"
+        if settings.term_agent_url:
+            from .context_agent import TermProposalAgent
+            try:
+                proposed = TermProposalAgent(settings.term_agent_url, settings.term_agent_token).propose(
+                    payload.resume_text, payload.question_text)
+                agent_status = proposed.get("status", "catalog_fallback")
+                for candidate in proposed.get("candidates", [])[:32]:
+                    try:
+                        validated = ASRTermCandidateInput.model_validate(candidate).model_dump(exclude_none=True)
+                    except ValueError:
+                        continue
+                    if len(candidates) < 32:
+                        candidates.append(validated)
+            except Exception:
+                # A term proposal outage never blocks the deterministic catalog.
+                agent_status = "unavailable_catalog_fallback"
+        try:
+            profile = build_context(payload.resume_text, payload.question_text, payload.confirmed_terms, candidates,
+                                    catalog_path=DEMO_CATALOG if settings.content_profile == "demo" else None)
+            words = profile["hotwords"]
+            wire = validate_wire_context({
+                "version": CONTEXT_VERSION, "profile_hash": profile["profile_hash"],
+                "hotwords": words, "whisper_prompt": ", ".join(words), "language_policy": payload.language_policy,
+            })
+            encode_context_header(wire)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ASRIntegrationError("asr_context_invalid", 400, "术语上下文不符合要求，请缩短简历或调整确认词") from exc
+        context_id = uuid.uuid4().hex
+        with context_lock:
+            now = time.monotonic()
+            for key, (expiry, _) in list(context_cache.items()):
+                if expiry <= now:
+                    context_cache.pop(key)
+            while len(context_cache) >= 128:
+                context_cache.popitem(last=False)
+            context_cache[context_id] = (now + context_ttl_s, wire)
+        return {"context_id": context_id, "expires_in_s": context_ttl_s, "profile": profile,
+                "language_policy": payload.language_policy, "agent_status": agent_status,
+                "context_effective_hash": effective_context_hash(wire)}
+
+    async def run_asr_draft(file: UploadFile, *, segmented: bool = False, segment_id: str | None = None, context_id: str | None = None):
+        context = get_context(context_id)
         upload_root = settings.runtime_dir / "uploads"
         upload_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=upload_root) as temporary:
@@ -236,17 +306,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 file, Path(temporary), settings.max_audio_bytes
             )
             async with asr_slots:
+                kwargs = {"context": context} if context is not None else {}
                 if segment_id is not None:
-                    return await run_in_threadpool(models.asr.retry_segment, audio_path, uuid.uuid4().hex, segment_id)
-                return await run_in_threadpool(models.asr.transcribe, audio_path, uuid.uuid4().hex, segmented=segmented)
+                    result = await run_in_threadpool(models.asr.retry_segment, audio_path, uuid.uuid4().hex, segment_id, **kwargs)
+                else:
+                    result = await run_in_threadpool(models.asr.transcribe, audio_path, uuid.uuid4().hex, segmented=segmented, **kwargs)
+                if context_id is not None:
+                    result["context_id"] = context_id
+                return result
 
     @app.post("/api/asr/draft")
-    async def asr_draft(file: UploadFile = File(...), segmented: bool = False):
-        return await run_asr_draft(file, segmented=segmented)
+    async def asr_draft(file: UploadFile = File(...), segmented: bool = False, context_id: str | None = Form(None)):
+        return await run_asr_draft(file, segmented=segmented, context_id=context_id)
 
     @app.post("/api/asr/draft/segments/{segment_id}/retry")
-    async def retry_draft_segment(segment_id: str, file: UploadFile = File(...)):
-        return await run_asr_draft(file, segment_id=segment_id)
+    async def retry_draft_segment(segment_id: str, file: UploadFile = File(...), context_id: str | None = Form(None)):
+        return await run_asr_draft(file, segment_id=segment_id, context_id=context_id)
 
     @app.post("/api/models/asr/transcribe")
     def invoke_asr(payload: ASRInvokeInput):

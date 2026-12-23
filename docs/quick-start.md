@@ -1,77 +1,76 @@
-# 复试工作台快速开始
+# 聆析快速开始
 
-从 Windows 上的空目录解压源码包，在解压后的根目录运行命令。准备标准 Python 3.11 或 3.12、Node.js 22 和带 Opus 编码支持的 FFmpeg，并将它们加入 PATH。
+## 先跑合成演示
+
+使用 Windows、Python 3.11 或 3.12、Node.js 22、支持 Opus 的 FFmpeg。以下 PowerShell 命令从仓库根目录执行。检查 `ffmpeg -version` 和 `ffmpeg -hide_banner -encoders | Select-String libopus` 能正常返回。
 
 ```powershell
-python --version
-node --version
-ffmpeg -version
 python -m venv .workbench-venv
 $env:INTERVIEW_PYTHON = (Resolve-Path .workbench-venv/Scripts/python.exe).Path
 & $env:INTERVIEW_PYTHON -m pip install -r services/api/requirements.lock.txt
 npm.cmd --prefix apps/web ci
-npm.cmd --prefix apps/web run dev:fixture
-```
-
-在浏览器打开 `http://127.0.0.1:5173`。从「准备复试」选一个主题，输入文本、选择自评并保存。再录一小段音频，点击「生成转写」，应用草稿、编辑并保存。**fixture 提供固定文本，适合验证接口和交互。** 题目与示例内容为合成材料，默认运行数据在 `.runtime/retest_fixture`。按 Ctrl+C 结束前端、业务 API 和 fixture。
-
-本机开发和演示优先用 `dev:fixture`。真实识别验收优先用授权 GPU 上的混合 ASR，业务后端通过本机回环隧道连接。已有 ASR 时用 `npm.cmd --prefix apps/web run dev`，默认连本机 8766，端口可通过 `RETEST_ASR_URL` 配置。未启动 ASR 时仍可手动输入、自评和回放。单独启动后端使用 `npm.cmd --prefix apps/web run dev:api`。
-
-`INTERVIEW_PYTHON` 可以设置为解释器绝对路径，也可以是 PATH 中的命令名。启动器依次使用显式配置、项目内嵌入式 Python、系统 Python。可将 FFmpeg 加入 PATH，或将 `FFMPEG` 设置为它的完整可执行文件路径。默认端口为前端 5173、业务 API 8767 和 fixture 8768。前端和 API 可分别通过 `PORT` 和 `RETEST_API_PORT` 修改。
-
-## 模拟证据追问
-
-```powershell
 npm.cmd --prefix apps/web run dev:agent-fixture
 ```
 
-在「规则模拟」进入「标准模拟」，推进到项目介绍题并保存回答。选择「使用模拟证据追问」，查看引用、澄清或固定追问，并试听、停止播放。可以用合成回答「我负责实现了笔记检索，用固定查询验证排序。」验证原文引用。输入「做过一个项目。」会进入澄清。在合成回答中加入 `【模拟超时】` 或 `【模拟错引】` 可以复现两种回退。
+打开 [本地工作台](http://127.0.0.1:5173)，按 Ctrl+C 停止服务。启动器优先使用显式设置的 `INTERVIEW_PYTHON`，随后检查 `.workbench-venv`、项目内嵌解释器和系统 Python。新开终端运行本文的 Python 命令时，重新执行第二行。
 
-此模式使用合成题库和独立运行目录 `.runtime/retest_agent_fixture`。试听素材为五秒测试音，日常使用规则模拟可继续使用原启动命令。
+1. 从「准备复试」选题，进入自测，录音并回听。合成模式使用固定草稿，可以修改后自评并保存。
+2. 展开「简历术语增强」，输入「用 LangGraph 编排流程，通过 FAISS 做向量检索」，勾选术语预览。相关词需逐项确认。合成转写服务只支持预览，关闭增强后可继续固定草稿流程。
+3. 在「规则模拟」选择标准模拟，完成项目介绍题。可输入「我实现了笔记检索，用十条固定查询比较排序」，保存后选择模拟证据追问，检查引用和问题。用「合成回答【模拟错引】」或「合成回答【模拟超时】」验证规则回退。试听为五秒测试音。
 
-## 授权 GPU 证据追问实验
+<a id="local-asr"></a>
 
-这条路径使用合成题库和独立运行目录 `.runtime/retest_agent_model`。在授权服务器的指定 Python 环境中运行 `scripts/project_follow_up_service.py`，传入经过校验的模型快照目录 `--model-dir`。服务只监听 `127.0.0.1`，默认端口 26849，启动前检查五次显存，并使用 `RETEST_LLM_TOKEN` 进行鉴权。由授权 SSH 隧道把该端口转发到本机回环地址。
+## 在本机识别真实录音
 
-本机进程加载同一短期 `RETEST_LLM_TOKEN`，`RETEST_LLM_URL` 填回环隧道地址。令牌仅通过进程环境传入。
-
-```powershell
-$env:RETEST_LLM_URL = 'http://127.0.0.1:26849'
-npm.cmd --prefix apps/web run dev:agent-model
-```
-
-在标准模拟的项目介绍题保存合成回答后，选「使用 GPU 证据追问」。向模型发送的是第一段长度合规的已保存文字，最多 120 字符。模型选择追问或澄清，业务端校验引用并以固定模板展示问题。服务不可用或等待超时会回到规则追问。实验可在服务器关闭后使用 `dev:agent-fixture` 复现模拟流程。
-
-如需复现第二轮配对盲评使用的追问策略，在本机启动前设置 `$env:RETEST_AGENT_FOLLOW_UP_POLICY = 'personal-evidence-v2'`。日常练习默认走规则追问。
-
-如需真实读题，在授权服务器的同一 Python 环境启动 `scripts/question_audio_service.py`。服务使用服务器已有的 eSpeak NG 共享库和内置普通话语音，监听回环 26850。用单独的短期 `RETEST_TTS_TOKEN` 鉴权，回环隧道地址填入本机的 `RETEST_TTS_URL`。只有同时配置了 TTS 地址和令牌，GPU 实验的项目追问题才显示「朗读题目」。点击后仅转发当前题面，录音和已保存回答留在原位置。服务出错时可以继续阅读并作答。
-
-## 可选的本机 CPU 转写
-
-在当前开发目录可直接启动本机 Whisper `base` INT8 转写。仍在原地址 `http://127.0.0.1:5173` 打开工作台。这一模式在本机转码和识别，无需 GPU 或远程服务器。
+使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 和预先下载到本机的多语种 CTranslate2 模型。实验使用 [Whisper base 快照](https://huggingface.co/Systran/faster-whisper-base/tree/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66)。模型目录至少包含 `model.bin`、`config.json`、`tokenizer.json` 和 `vocabulary.txt` 或 `vocabulary.json`。下列命令假定快照放在 `models/whisper-base`。
 
 ```powershell
+& $env:INTERVIEW_PYTHON -m pip install -r services/api/requirements.asr.txt
+$env:RETEST_WHISPER_MODEL_DIR = (Resolve-Path models/whisper-base).Path
+$env:RETEST_CONTENT_PROFILE = 'demo'
 npm.cmd --prefix apps/web run dev:local-asr
 ```
 
-在新环境中，先把 `faster-whisper==1.2.1` 和 `ctranslate2==4.8.5` 装入启动器选用的 Python 环境。通过 `RETEST_WHISPER_MODEL_DIR` 指向已经准备好的 CTranslate2 模型快照目录。演示包不含权重，启动时不会下载模型。CPU 转写服务仅监听回环地址，默认端口 8769，可通过 `RETEST_LOCAL_ASR_PORT` 修改。真实转写结果需要回听核对，尤其是中文和中英混杂内容。
+这会使用 CPU INT8。要改用 NVIDIA GPU，先停止原进程。在同一终端运行下面的命令。Windows 需要驱动和可被当前进程找到的 CUDA 12 cuBLAS、cuDNN 9 库，参见 [faster-whisper GPU 要求](https://github.com/SYSTRAN/faster-whisper#gpu)。无需额外启动远程服务。
 
-## 本地验证
+```powershell
+nvidia-smi
+& $env:INTERVIEW_PYTHON -c "import ctranslate2 as c; print(c.get_cuda_device_count(), c.get_supported_compute_types('cuda'))"
+npm.cmd --prefix apps/web run dev:gpu-asr
+```
+
+「模型状态」应显示 `faster-whisper-cuda-float16-context-v2` 或 `faster-whisper-cpu-int8-context-v2`。执行一次转写后刷新此页，核对计时和失败数。设备不支持指定精度时，启动器明确报错。可换用 CPU 入口。
+
+### 试一次双语术语对照
+
+1. 在录音区输入不含个人信息的项目描述，启用术语预览，检查别名与建议。
+2. 录一段带中英文技术名词的答案，生成转写。启用术语后，系统先识别普通稿，再识别带提示的候选。
+3. 回听核对人名、数字和否定表达。只有点击「使用草稿并修订」才会把结果放入编辑框。
+4. 长答上限为 120 秒。网络或模型中断后可以补转失败段。如果术语缓存过期，重新预览相同的有效词表和语言策略后重试。
+
+## 常用入口和端口
+
+| 服务 | 默认端口 | 覆盖变量 |
+| --- | ---: | --- |
+| Web | 5173 | `PORT` |
+| FastAPI | 8767 | `RETEST_API_PORT` |
+| 合成转写 | 8768 | `RETEST_FIXTURE_PORT` |
+| 本机 Whisper | 8769 | `RETEST_LOCAL_ASR_PORT` |
+| 外部回环识别接口 | 8766 | `RETEST_ASR_URL` |
+
+`dev:fixture` 用固定草稿和规则追问。`dev` 适合手动录入或接入回环服务。`dev:api` 只启动业务 API。`dev:agent-model` 需要另行配置本机授权的语言模型服务，相关协议见 [模型客户端](../services/api/follow_up_v2.py)。服务端凭据只通过进程环境传入。日常演示无需配置任何模型密钥。
+
+业务 API 的 `GET /api/health` 可直接检查。其余业务请求由同源代理注入本机访问令牌。录音、会话数据库和令牌保存在 `.runtime`，浏览器可能保存七天内的补传副本。请分开使用演示和个人练习的运行目录、浏览器来源，避免在共享浏览器中使用个人题库。
+
+## 验证
 
 ```powershell
 & $env:INTERVIEW_PYTHON -X utf8 -B run_tests.py
-npm.cmd --prefix apps/web run build
 & $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_api_demo.py --fixtures
-```
-
-在装有 Microsoft Edge 的 Windows 上，可以运行以下命令验证长答恢复、录音补传、模拟追问及播放停止。脚本使用合成音频和独立数据目录，测试端口为 15175、15176、15178、18775、18776、18778、18779。结果写入 `.runtime/browser-tests`。
-
-```powershell
+npm.cmd --prefix apps/web run build
 npm.cmd --prefix apps/web run test:browser
 ```
 
-在完整项目的根目录可生成新的本地合成演示包。输出需使用新文件名。
+浏览器回归使用 Microsoft Edge、Playwright、模拟麦克风和独立临时目录。另可在准备好合成音频后，运行[真实模型浏览器检查](35-local-whisper.md#reproduce)。测试结果写入 `.runtime/browser-tests`。
 
-```powershell
-& $env:INTERVIEW_PYTHON scripts/export_workbench.py .artifacts/workbench.zip
-```
+若出现端口占用，先检查是否有上次启动的进程。录音无声时检查浏览器麦克风权限。转码失败时检查 FFmpeg 是否可用，必要时将 `FFMPEG` 设为可执行文件路径。若转写固定返回同一句，请确认是否仍处于合成模式。

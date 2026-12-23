@@ -45,7 +45,7 @@ def main() -> None:
         "sensevoice": BrowserFixtureWorker("sensevoice"),
         "paraformer_hotword10": BrowserFixtureWorker("paraformer_hotword10"),
     }, data_root / f"trace-{uuid.uuid4().hex}.jsonl")
-    server = create_server(router, args.port)
+    server = create_server(router, args.port, engine_version="fixture-v1", allow_path_requests=False)
     print(f"FIXTURE ONLY — not model inference. ASR contract server on 127.0.0.1:{args.port}", flush=True)
     try:
         server.serve_forever()

@@ -6,10 +6,8 @@ __pycache__/
 .pytest_cache/
 
 # 私有视频、音轨、转写、标注与实验工件一律不提交
-data/*
-!data/README.md
-/复试备考资料/
-/复试备考资料.zip
+/data/
+/*资料*/
 /services/api/seed/retest.json
 
 # 本地实验输出
@@ -25,21 +23,61 @@ apps/web/node_modules/
 apps/web/dist/
 apps/web/.env.local
 
-# Credentials, personal artifacts, training materials and local deployment state
+# Local migration checksums and rendered videos
+/*-Private-data.sha256
+/*-Whisper-base.sha256
+/*-Lingxi.sha256
+/output/
+/recipes/
+/HANDOFF.md
+/configs/
+/terms/
+*.zip
+*.7z
+*.rar
+*.tar*
+*.sha256
+*.csv
+*.tsv
+*.jsonl
+*.parquet
+*.srt
+*.vtt
+*.ass
+*.webm
+*.mp4
+*.wav
+*.mka
+*.m4a
+*.mp3
+*.flac
+*.ogg
+*.pdf
+*.doc*
+*.xls*
+*.ppt*
+*.bin
+*.safetensors
+*.pt
+*.onnx
+*.ckpt
+*.db*
+*.sqlite*
+*.log
+*.png
+*.jpg
+*.jpeg
+*.webp
 .env
 .env.*
+.npmrc
+api-token
 *.pem
+*.pfx
 *.key
 *.p12
-*.pfx
-*.sqlite*
-*.db
-*.wav
-*.mp3
-*.mp4
-*.webm
-*.srt
-/output/
-/terms/
-/configs/
-/HANDOFF.md
+*credentials*
+*secrets*
+/docs/历史实验摘要.md
+/docs/18-final-test-protocol.md
+!/docs/demo/lingxi-captioned.mp4

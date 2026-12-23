@@ -14,3 +14,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+interview_data_factory = ["demo_catalog.json", "static/*.css", "static/*.js", "static/*.html"]

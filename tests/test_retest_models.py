@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from services.api.model_adapters import LocalHTTPASRAdapter, ModelRegistry, ModelUnavailable
@@ -35,11 +36,31 @@ class ModelAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_loopback_url("https://example.com/model", "TEST_MODEL_URL")
         with self.assertRaises(ValueError):
-            validate_loopback_url("http://user:secret@127.0.0.1:9000", "TEST_MODEL_URL")
+            validate_loopback_url("http://u:p@127.0.0.1:9000", "TEST_MODEL_URL")
         self.assertEqual(
             validate_loopback_url("http://127.0.0.1:9000/", "TEST_MODEL_URL"),
             "http://127.0.0.1:9000",
         )
+
+    def test_health_check_distinguishes_fixture_and_does_not_forward_upstream_data(self):
+        adapter = LocalHTTPASRAdapter("http://127.0.0.1:8766", Path("."))
+        with patch.object(adapter, "_health", return_value=None):
+            self.assertFalse(adapter.probe()["ready"])
+        with patch.object(adapter, "_health", return_value={"router_version": "fixture-v1"}):
+            self.assertEqual(adapter.probe()["status"], "fixture")
+            self.assertFalse(adapter.probe()["ready"])
+        health = {"router_version": "/local/hidden", "debug": "hidden",
+                  "recent": {"samples": 4, "p50_ms": 10, "p95_ms": 20, "failed": 1,
+                             "fallbacks": 2, "trace": "hidden"}}
+        with patch.object(adapter, "_health", return_value=health):
+            result = adapter.probe()
+            self.assertTrue(result["ready"])
+            self.assertEqual(result["recent"]["p95_ms"], 20)
+            self.assertNotIn("hidden", str(result))
+            for key, value in (("samples", True), ("failed", -1), ("p95_ms", float("nan")),
+                               ("p50_ms", 999), ("fallbacks", 5)):
+                with self.subTest(key=key), patch.dict(health["recent"], {key: value}):
+                    self.assertNotIn("recent", adapter.probe())
 
 
 if __name__ == "__main__":

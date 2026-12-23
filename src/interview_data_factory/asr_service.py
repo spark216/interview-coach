@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import tempfile
+import time
 import wave
+from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Protocol
@@ -47,7 +50,12 @@ def wav_request_metadata(query: str) -> dict[str, Any]:
 def create_server(
     router: ASREngine, port: int = 8766, *, engine_version: str = ROUTER_VERSION,
     allow_path_requests: bool = True,
+    supports_context: bool = False,
 ) -> HTTPServer:
+    # The single-process HTTPServer serializes requests. Keep only bounded timings
+    # and result flags, never request identifiers, profile hashes or transcripts.
+    recent: deque[tuple[float, bool, bool]] = deque(maxlen=100)
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self) -> None:
             super().setup()
@@ -76,8 +84,21 @@ def create_server(
                 return self.respond(403, {"error": "loopback_client_required"})
             if self.path != "/health":
                 return self.respond(404, {"error": "not_found"})
-            self.respond(200, {"status": "ready", "router_version": engine_version,
-                               "models_loaded": {k: w.process is not None for k, w in router.workers.items()}})
+            payload = {"status": "ready", "router_version": engine_version,
+                       "models_loaded": {k: w.process is not None for k, w in router.workers.items()}}
+            if supports_context:
+                from .asr_context_transport import CONTEXT_VERSION
+                payload["capabilities"] = {"asr_context": CONTEXT_VERSION}
+            if recent:
+                durations = sorted(row[0] for row in recent)
+                payload["recent"] = {
+                    "samples": len(recent),
+                    "p50_ms": durations[math.ceil(len(recent) * .50) - 1],
+                    "p95_ms": durations[math.ceil(len(recent) * .95) - 1],
+                    "failed": sum(row[1] for row in recent),
+                    "fallbacks": sum(row[2] for row in recent),
+                }
+            self.respond(200, payload)
 
         def do_POST(self) -> None:
             if not self.authorized():
@@ -120,6 +141,23 @@ def create_server(
                 return self.respond(408, {"error": "wav_read_timeout"})
             if len(body) != length:
                 return self.respond(400, {"error": "incomplete_wav_body"})
+            contexts = self.headers.get_all("X-ASR-Context") or []
+            context = None
+            if contexts:
+                # A legacy server must not silently ignore requested biasing.
+                # Drain the already bounded body before rejecting a context.
+                # On Windows closing a socket with unread input can reset it
+                # before the client receives the explicit 400/409 response.
+                self.close_connection = True
+                if not supports_context:
+                    return self.respond(409, {"error": "asr_context_unsupported"})
+                try:
+                    from .asr_context_transport import decode_context_header
+                    if len(contexts) != 1:
+                        raise ValueError("Duplicate context header")
+                    context = decode_context_header(contexts[0])
+                except (ValueError, TypeError):
+                    return self.respond(400, {"error": "invalid_asr_context"})
             try:
                 metadata = wav_request_metadata(urlsplit(self.path).query)
             except ValueError:
@@ -130,7 +168,12 @@ def create_server(
                 with tempfile.TemporaryDirectory(prefix="request-", dir=inbox) as folder:
                     path = Path(folder) / "segment.wav"
                     path.write_bytes(body)
-                    result = router.transcribe(audio_path=path, **metadata)
+                    started = time.perf_counter()
+                    result = router.transcribe(audio_path=path, **metadata,
+                                               **({"context": context} if context is not None else {}))
+                    recent.append((round((time.perf_counter() - started) * 1000, 1),
+                                   result["status"] == "failed",
+                                   result.get("context_decision") == "context_decode_failed_keep_unbiased"))
             except (TypeError, ValueError, EOFError, wave.Error):
                 return self.respond(400, {"error": "invalid_wav_segment"})
             except OSError:

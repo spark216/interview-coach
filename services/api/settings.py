@@ -36,6 +36,8 @@ class Settings:
     llm_token: str = field(default="", repr=False)
     tts_token: str = field(default="", repr=False)
     follow_up_policy: str = "v1"
+    term_agent_url: str = ""
+    term_agent_token: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -62,4 +64,6 @@ class Settings:
             llm_token=os.environ.get("RETEST_LLM_TOKEN", ""),
             tts_token=os.environ.get("RETEST_TTS_TOKEN", ""),
             follow_up_policy=os.environ.get("RETEST_AGENT_FOLLOW_UP_POLICY", "v1"),
+            term_agent_url=validate_loopback_url(os.environ.get("RETEST_TERM_AGENT_URL", ""), "RETEST_TERM_AGENT_URL"),
+            term_agent_token=os.environ.get("RETEST_TERM_AGENT_TOKEN", ""),
         )

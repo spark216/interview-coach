@@ -266,7 +266,7 @@ function SessionRoom({ session, onSessionChange }: { session: InterviewSession; 
   return (
     <div className="interview-shell">
       <header className="interview-topbar">
-        <div className="interview-title"><span className="brand-seal small" aria-hidden="true"><span>问</span><span>答</span></span><div><strong>{modeLabel(session.mode) || '规则模拟'}</strong><span>{session.currentStage || '当前环节由规则脚本控制'}</span></div></div>
+        <div className="interview-title"><span className="brand-seal small" aria-hidden="true"><span>聆</span><span>析</span></span><div><strong>{modeLabel(session.mode) || '规则模拟'}</strong><span>{session.currentStage || '当前环节由规则脚本控制'}</span></div></div>
         <div className="interview-clock"><span>从创建本场起计时</span><strong>{formatDuration(elapsed * 1000)}</strong></div>
         <div className="interview-privacy"><Icon name="lock" size={16} /><span>{session.agentModelExperiment ? '授权 GPU 实验 · 摄像头关闭' : '本地处理 · 摄像头关闭'}</span><button className="button button-ghost-dark" onClick={exit} disabled={saving}>退出</button></div>
       </header>
@@ -303,6 +303,7 @@ function SessionRoom({ session, onSessionChange }: { session: InterviewSession; 
                 onCaptureEnded={at => { if (timingMode && timeIntro) markVoiceTiming(session.id, timingMode, 'answerStopped', at); }} />
               {!alreadyAnswered && <AsrDraftPanel key={panelKey} recording={recording} transcript={transcript}
                 disabled={saving} onApply={setTranscript} tone="dark" scope={draftScope}
+                questionText={question.prompt}
                 restoredDraft={restoredDraft} onRestore={restoreDraft} />}
               <section className="interview-transcript">
                 <label htmlFor="session-transcript">你的手动转写 <span>可生成草稿后修订</span></label>

@@ -321,6 +321,11 @@ export function normalizeModels(input: unknown): ModelStatus[] {
   return entries.map((entry, index) => {
     const raw = dict(entry);
     const available = optionalBoolean(raw.available, raw.ready, raw.enabled, raw.status);
+    const metrics = dict(raw.recent);
+    const [samples, p50, p95, failed, fallbacks] = ['samples', 'p50_ms', 'p95_ms', 'failed', 'fallbacks']
+      .map(key => optionalNumber(metrics[key]));
+    const recent = samples && p50 !== null && p95 !== null && failed !== null && fallbacks !== null
+      ? { samples, p50, p95, failed, fallbacks } : undefined;
     return {
       id: optionalText(raw.id, raw.capability, raw.kind, raw.name, String(index)),
       name: optionalText(raw.name, raw.purpose, raw.label, raw.kind, raw.capability, '未命名模型'),
@@ -330,6 +335,7 @@ export function normalizeModels(input: unknown): ModelStatus[] {
       version: optionalText(raw.version, raw.revision, raw.model_revision),
       detail: optionalText(raw.detail, raw.reason, raw.message, raw.description),
       checkedAt: optionalText(raw.checked_at, raw.last_checked_at, root.checked_at),
+      recent,
     };
   });
 }

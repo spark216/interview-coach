@@ -125,9 +125,11 @@ def model_identity(directory: Path) -> dict[str, str]:
 
 def validate_server_environment(project: Path) -> None:
     if sys.platform == "linux":
-        if project.resolve() != Path(os.environ.get("INTERVIEW_ASR_PROJECT_ROOT", "/configure/project/root")):
+        root = Path(os.getenv("INTERVIEW_ASR_PROJECT_ROOT", ""))
+        prefix = Path(os.getenv("INTERVIEW_ASR_ENV_ROOT", ""))
+        if not root.is_absolute() or project.resolve() != root.resolve():
             raise RuntimeError("Unexpected server project directory")
-        if Path(sys.prefix).resolve() != Path(os.environ.get("INTERVIEW_ASR_ENV_ROOT", "/configure/python/environment")).resolve():
+        if not prefix.is_absolute() or Path(sys.prefix).resolve() != prefix.resolve():
             raise RuntimeError("Set INTERVIEW_ASR_ENV_ROOT to the authorized Python environment")
 
 

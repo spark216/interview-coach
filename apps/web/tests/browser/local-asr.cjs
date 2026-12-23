@@ -1,0 +1,112 @@
+// Optional integration test: a local ASR snapshot and a hash-bound synthetic WAV are required.
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const { chromium } = require('playwright');
+const { createRuntime, startWorkbench, waitForTopics, stopWorkbench } = require('./workbench.cjs');
+
+const root = resolve(__dirname, '../../../..');
+const origin = 'http://127.0.0.1:15187';
+const runtime = createRuntime('local-asr');
+const gpu = process.argv.includes('--cuda');
+
+function selectInput() {
+  if (!process.env.LINGXI_SYNTHETIC_DIR) throw new Error('Set LINGXI_SYNTHETIC_DIR to the bound synthetic benchmark directory.');
+  const folder = resolve(root, process.env.LINGXI_SYNTHETIC_DIR);
+  const manifest = readFileSync(resolve(folder, 'audio_manifest.jsonl'), 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const row = manifest.find(item => item.split === 'synthetic_dev' && item.variant === 'original_tts' && item.duration_s >= 3);
+  assert.ok(row && /^[a-zA-Z0-9_-]+$/.test(row.case_id));
+  assert.equal(row.path, 'audio/' + row.case_id + '.wav');
+  const file = resolve(folder, row.path);
+  assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'), row.audio_sha256);
+  return file;
+}
+
+async function ready(server) {
+  await waitForTopics(server, origin);
+  for (let i = 0; i < 90; i++) {
+    if (server.exitCode !== null) throw new Error('ASR process exited');
+    const models = await (await fetch(origin + '/api/models/status')).json();
+    const asr = models.capabilities.find(row => row.capability === 'asr');
+    if (asr.ready && asr.version?.startsWith('faster-whisper-' + (gpu ? 'cuda-' : 'cpu-'))) return asr;
+    await delay(300);
+  }
+  throw new Error('The requested local Whisper device did not become ready');
+}
+
+async function main() {
+  const audio = selectInput();
+  // Do not send even synthetic prompts to an optional user-configured term model.
+  process.env.RETEST_TERM_AGENT_URL = '';
+  process.env.RETEST_LOCAL_ASR_PORT = '18797';
+  const server = startWorkbench(runtime, 15187, 18787, '', [gpu ? '--gpu-asr' : '--local-asr']);
+  let browser;
+  try {
+    const asr = await ready(server);
+    browser = await chromium.launch({ channel: 'msedge', args: [
+      '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+      '--use-file-for-fake-audio-capture=' + audio,
+    ] });
+    const context = await browser.newContext({ permissions: ['microphone'], viewport: { width: 1280, height: 920 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(30000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.name));
+    await page.goto(origin + '/topics/transformer');
+    await page.locator('.resume-context-panel summary').click();
+    await page.getByRole('textbox', { name: '项目描述或简历技术部分' }).fill('用 HNSW 和 FAISS 做检索，通过 BM25 召回，用 reranker 排序。');
+    await page.getByRole('checkbox', { name: '提取并使用简历术语', exact: true }).check();
+    await page.locator('.resume-context-terms').getByText('FAISS', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '开始录音', exact: true }).click();
+    await page.getByRole('button', { name: '停止录音', exact: true }).waitFor();
+    await delay(6100);
+    await page.getByRole('button', { name: '停止录音', exact: true }).click();
+    await page.getByRole('button', { name: '重新录音', exact: true }).waitFor();
+    const editor = page.locator('#transcript-transformer');
+    await editor.fill('保留人工修订');
+    const pending = page.waitForResponse(r => new URL(r.url()).pathname === '/api/asr/draft');
+    await page.getByRole('button', { name: '生成转写', exact: true }).click();
+    const response = await pending;
+    const draft = await response.json();
+    assert.equal(response.status(), 200, draft.error?.code);
+    assert.equal(draft.status, 'ok');
+    assert.equal(draft.context_applied, true);
+    assert.equal(draft.context_decode_performed, true);
+    assert.ok(['baseline', 'context'].includes(draft.selected_candidate));
+    assert.ok(draft.text.length > 0);
+    assert.equal(await editor.inputValue(), '保留人工修订');
+    await page.locator('.asr-draft-preview blockquote').waitFor();
+    await page.goto(origin + '/models');
+    await page.getByText(asr.version, { exact: true }).waitFor();
+    await page.getByText('P95 耗时', { exact: true }).waitFor();
+    const models = await (await fetch(origin + '/api/models/status')).json();
+    const metrics = models.capabilities.find(row => row.capability === 'asr').recent;
+    assert.equal(metrics.samples, 1);
+    assert.equal(metrics.failed, 0);
+    assert.equal(metrics.fallbacks, 0);
+    assert.ok(metrics.p95_ms >= metrics.p50_ms && metrics.p50_ms > 0);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width < 900) {
+        await page.locator('.sidebar').waitFor({ state: 'hidden' });
+        assert.ok(await page.locator('.model-table-wrap').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await page.getByRole('button', { name: '打开导航' }).click();
+        await page.locator('.sidebar').waitFor({ state: 'visible' });
+        await page.keyboard.press('Escape');
+        await page.locator('.sidebar').waitFor({ state: 'hidden' });
+      }
+      await page.screenshot({ path: resolve(runtime, 'status-' + width + '.png'), fullPage: true });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    }
+    assert.deepEqual(errors, []);
+    const summary = { version: asr.version, synthetic: true, context: draft.context_decision, metrics };
+    writeFileSync(resolve(runtime, 'results.json'), JSON.stringify(summary, null, 2));
+    console.log('PASS local ASR', JSON.stringify(summary));
+  } finally {
+    try { if (browser) await browser.close(); } finally { stopWorkbench(server); }
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

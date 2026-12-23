@@ -8,6 +8,13 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
+    "docs/33-resume-context-asr.md",
+    "docs/34-context-asr-portfolio.md",
+    "docs/35-local-whisper.md",
+    "scripts/asr_context_audio.py",
+    "scripts/asr_context_eval.py",
+    "scripts/asr_context_plan.py",
+    "src/interview_data_factory/demo_catalog.json",
     ".github/workflows/workbench.yml",
     ".gitignore",
     "apps/web/index.html",
@@ -18,11 +25,13 @@ FILES = (
     "apps/web/vite.config.ts",
     "docs/31-portfolio-brief.md",
     "run_tests.py",
-    "data_factory.py",
-    "pyproject.toml",
     "scripts/asr_api_demo.py",
     "scripts/asr_fixture_service.py",
     "scripts/asr_whisper_service.py",
+    "scripts/asr_whisper_eval.py",
+    "scripts/synthetic_context_config.py",
+    "scripts/make_asr_stress_speech.ps1",
+    "services/api/requirements.asr.txt",
     "scripts/project_follow_up_service.py",
     "scripts/question_audio_service.py",
     "scripts/summarize_voice_timings.py",
@@ -39,7 +48,9 @@ SOURCE_GLOBS = (
     "apps/web/tests/browser/*.cjs",
     "services/api/*.py",
     "src/interview_data_factory/**/*.py",
-    "src/interview_data_factory/static/*.*",
+    "src/interview_data_factory/static/review.html",
+    "src/interview_data_factory/static/review.css",
+    "src/interview_data_factory/static/review.js",
     "tests/test_*.py",
 )
 
@@ -53,15 +64,18 @@ def main() -> None:
         paths.update(ROOT.glob(pattern))
     quick_start = ROOT / "docs/quick-start.md"
     sources = [(path, path.relative_to(ROOT).as_posix()) for path in sorted(paths)]
-    sources.extend([(ROOT / "README.md", "README.md"), (quick_start, "docs/quick-start.md")])
+    sources.append((quick_start, "docs/quick-start.md"))
     for path, _ in sources:
         if not path.is_file() or not path.resolve().is_relative_to(ROOT):
             raise ValueError(f"Missing or external source: {path.relative_to(ROOT)}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(args.output, mode="x", compression=ZIP_DEFLATED) as archive:
+        guide = quick_start.read_text(encoding="utf-8")
+        archive.writestr("README.md", guide.replace("](../services/", "](services/")
+                         .replace("](35-local-whisper.md", "](docs/35-local-whisper.md"))
         for path, name in sources:
             archive.write(path, name)
-    print(f"Wrote {len(sources)} entries to {args.output}")
+    print(f"Wrote {len(sources) + 1} entries to {args.output}")
 
 
 if __name__ == "__main__":

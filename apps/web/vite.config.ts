@@ -3,10 +3,11 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const interviewToken = env.INTERVIEW_API_TOKEN || env.VITE_INTERVIEW_TOKEN || '';
+  const interviewToken = env.INTERVIEW_API_TOKEN || '';
 
   return {
     plugins: [react()],
+    envPrefix: 'LINGXI_PUBLIC_',
     server: {
       host: '127.0.0.1',
       port: 5173,

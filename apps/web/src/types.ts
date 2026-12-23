@@ -182,6 +182,7 @@ export interface ModelStatus {
   version: string;
   detail: string;
   checkedAt: string;
+  recent?: { samples: number; p50: number; p95: number; failed: number; fallbacks: number };
 }
 
 export interface AsrDraftSegment {
@@ -193,6 +194,13 @@ export interface AsrDraftSegment {
   languageGuess: string;
   needsReview: boolean;
   errorMessage: string;
+  contextApplied?: boolean;
+  contextHash?: string;
+  contextLanguagePolicy?: string;
+  contextWireHash?: string;
+  contextDecision?: string;
+  contextEffectiveHash?: string;
+  selectedCandidate?: string;
 }
 
 export interface AsrDraftResult {
@@ -203,6 +211,25 @@ export interface AsrDraftResult {
   languageGuess: string;
   needsReview: boolean;
   segments: AsrDraftSegment[];
+  contextId?: string;
+  contextApplied?: boolean;
+  contextHash?: string;
+  contextLanguagePolicy?: string;
+  contextWireHash?: string;
+  contextDecision?: string;
+  contextEffectiveHash?: string;
+  selectedCandidate?: string;
+}
+
+export interface AsrContextPreview {
+  contextId: string;
+  expiresInSeconds: number;
+  hotwords: string[];
+  suggestions: { term: string; reason: string }[];
+  profileHash: string;
+  agentStatus: string;
+  languagePolicy: string;
+  effectiveHash: string;
 }
 
 export interface RecordingResult {

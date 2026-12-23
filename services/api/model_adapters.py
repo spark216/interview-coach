@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -14,7 +16,8 @@ from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
 from interview_data_factory.asr_router import inspect_wav
-from interview_data_factory.common import sha256_file
+from interview_data_factory.common import sha256_file, utc_now
+from interview_data_factory.asr_context_transport import CONTEXT_VERSION, context_wire_hash, effective_context_hash, encode_context_header, validate_wire_context
 
 from .audio_segments import MAX_SEGMENT_SECONDS, MAX_SEGMENTED_SECONDS, split_wav
 from .settings import PROJECT_ROOT, Settings
@@ -41,10 +44,10 @@ class ASRIntegrationError(RuntimeError):
 
 class ASRAdapter(Protocol):
     def transcribe(
-        self, audio_path: Path, request_id: str, *, segmented: bool = False,
+        self, audio_path: Path, request_id: str, *, segmented: bool = False, context: dict | None = None,
     ) -> dict[str, Any]: ...
 
-    def retry_segment(self, audio_path: Path, request_id: str, segment_id: str) -> dict[str, Any]: ...
+    def retry_segment(self, audio_path: Path, request_id: str, segment_id: str, *, context: dict | None = None) -> dict[str, Any]: ...
 
 
 class LLMAdapter(Protocol):
@@ -67,10 +70,10 @@ class UnavailableModelAdapter:
     def _unavailable(self) -> None:
         raise ModelUnavailable(self.capability, self.configured)
 
-    def transcribe(self, audio_path: Path, request_id: str, *, segmented: bool = False) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, request_id: str, *, segmented: bool = False, context: dict | None = None) -> dict[str, Any]:
         self._unavailable()
 
-    def retry_segment(self, audio_path: Path, request_id: str, segment_id: str) -> dict[str, Any]:
+    def retry_segment(self, audio_path: Path, request_id: str, segment_id: str, *, context: dict | None = None) -> dict[str, Any]:
         self._unavailable()
 
     def follow_up(self, attempt: dict[str, Any], request_id: str) -> dict[str, Any]:
@@ -159,15 +162,21 @@ class LocalHTTPASRAdapter:
         self.runtime_dir = runtime_dir
         self.timeout_s = timeout_s
 
-    def transcribe(self, audio_path: Path, request_id: str, *, segmented: bool = False) -> dict[str, Any]:
+    def transcribe(self, audio_path: Path, request_id: str, *, segmented: bool = False, context: dict | None = None) -> dict[str, Any]:
+        if context is not None:
+            context = validate_wire_context(context)
+            self._check_context_ready()
         segment_id = f"retest-{sha256_file(audio_path)[:24]}"
         limit = MAX_SEGMENTED_SECONDS if segmented else MAX_SEGMENT_SECONDS
         wav_bytes = _prepare_wav(audio_path, self.runtime_dir, limit)
         if segmented:
-            return self._transcribe_segments(wav_bytes, segment_id, request_id)
-        return self._transcribe_wav(wav_bytes, segment_id, request_id, self.timeout_s)
+            return self._transcribe_segments(wav_bytes, segment_id, request_id, **({"context": context} if context is not None else {}))
+        return self._transcribe_wav(wav_bytes, segment_id, request_id, self.timeout_s, **({"context": context} if context is not None else {}))
 
-    def retry_segment(self, audio_path: Path, request_id: str, segment_id: str) -> dict[str, Any]:
+    def retry_segment(self, audio_path: Path, request_id: str, segment_id: str, *, context: dict | None = None) -> dict[str, Any]:
+        if context is not None:
+            context = validate_wire_context(context)
+            self._check_context_ready()
         prefix = f"retest-{sha256_file(audio_path)[:24]}-"
         if not segment_id.startswith(prefix):
             raise ASRIntegrationError("asr_segment_mismatch", 400, "待补转片段与原录音不匹配")
@@ -176,26 +185,68 @@ class LocalHTTPASRAdapter:
             if f"{prefix}{index}" == segment_id:
                 self._check_retry_ready()
                 timing = {"start_ms": clip.start_ms, "end_ms": clip.end_ms}
-                result = self._transcribe_wav(clip.wav_bytes, segment_id, request_id, self.timeout_s, **timing)
+                result = self._transcribe_wav(clip.wav_bytes, segment_id, request_id, self.timeout_s,
+                                              **({"context": context} if context is not None else {}), **timing)
                 return {**result, **timing}
         raise ASRIntegrationError("asr_segment_mismatch", 400, "原录音没有这个待补转片段")
 
-    def _check_retry_ready(self) -> None:
-        # The loopback service handles one request at a time, including this probe.
-        connection = HTTPConnection(self.host, self.port, timeout=min(5, self.timeout_s))
+    def _health(self, timeout: float = 5) -> dict[str, Any] | None:
+        connection = HTTPConnection(self.host, self.port, timeout=min(timeout, self.timeout_s))
         try:
             connection.request("GET", "/health")
             response = connection.getresponse()
-            health = json.loads(response.read(4096))
+            raw = response.read(4097)
+            health = json.loads(raw) if len(raw) <= 4096 else None
             if response.status == 200 and isinstance(health, dict) and health.get("status") == "ready":
-                return
-        except (OSError, HTTPException, ValueError):
+                return health
+        except (OSError, HTTPException, ValueError, RecursionError):
             pass
         finally:
             connection.close()
+        return None
+
+    def probe(self) -> dict[str, Any]:
+        health = self._health(timeout=1)
+        if health is None:
+            return {"ready": False, "status": "unavailable", "message": "识别服务忙或未就绪，请稍后刷新"}
+        version = health.get("router_version")
+        if version == "fixture-v1":
+            return {"ready": False, "status": "fixture", "version": version,
+                    "message": "合成演示返回固定草稿，未加载识别模型"}
+        capabilities = health.get("capabilities")
+        context = isinstance(capabilities, dict) and capabilities.get("asr_context") == CONTEXT_VERSION
+        result = {"ready": True, "status": "ready",
+                  "message": "本地识别接口已就绪" + ("，支持简历术语对照" if context else "，未声明术语增强能力")}
+        # Do not pass arbitrary upstream strings, model paths or other metadata to the browser.
+        if isinstance(version, str) and re.fullmatch(
+                r"faster-whisper-(?:cpu|cuda)-(?:float16|int8_float16|float32|int8)-context-v2|cascade-v1", version):
+            result["version"] = version
+        metrics = health.get("recent")
+        if isinstance(metrics, dict):
+            samples, failed, fallbacks = (metrics.get(k) for k in ("samples", "failed", "fallbacks"))
+            p50, p95 = metrics.get("p50_ms"), metrics.get("p95_ms")
+            if (all(type(x) is int for x in (samples, failed, fallbacks))
+                    and 1 <= samples <= 100 and 0 <= failed <= samples and 0 <= fallbacks <= samples
+                    and all(type(x) in (int, float) and 0 <= x <= 3_600_000 and math.isfinite(x) for x in (p50, p95))
+                    and p50 <= p95):
+                result["recent"] = {"samples": samples, "p50_ms": p50, "p95_ms": p95,
+                                    "failed": failed, "fallbacks": fallbacks}
+        return result
+
+    def _check_context_ready(self) -> None:
+        health = self._health()
+        capabilities = health.get("capabilities") if health else None
+        if isinstance(capabilities, dict) and capabilities.get("asr_context") == CONTEXT_VERSION:
+            return
+        raise ASRIntegrationError("asr_context_unsupported", 409, "当前识别服务未声明支持简历术语，请切换上下文识别服务或关闭术语增强")
+
+    def _check_retry_ready(self) -> None:
+        # The loopback service handles one request at a time, including this probe.
+        if self._health() is not None:
+            return
         raise ASRIntegrationError("asr_retry_pending", 503, "识别服务可能仍在处理上一段，请稍后补转", True)
 
-    def _transcribe_segments(self, wav_bytes: bytes, recording_id: str, request_id: str) -> dict[str, Any]:
+    def _transcribe_segments(self, wav_bytes: bytes, recording_id: str, request_id: str, *, context: dict | None = None) -> dict[str, Any]:
         deadline = monotonic() + self.timeout_s
         segments = []
         skip_remaining = False
@@ -213,7 +264,8 @@ class LocalHTTPASRAdapter:
             else:
                 try:
                     part = self._transcribe_wav(
-                        clip.wav_bytes, segment_id, part_request_id, remaining, **timing,
+                        clip.wav_bytes, segment_id, part_request_id, remaining,
+                        **({"context": context} if context is not None else {}), **timing,
                     )
                 except ASRIntegrationError as exc:
                     part = {
@@ -238,16 +290,30 @@ class LocalHTTPASRAdapter:
                     lines.append(part["text"])
                 elif part["status"] != "silence":
                     lines.append(f"[待补转 {part['start_ms']}–{part['end_ms']} ms]")
-        return {
+        result = {
             "segment_id": recording_id, "request_id": request_id, "status": status,
             "text": "\n".join(lines), "language_guess": "mixed" if len(languages) > 1 else next(iter(languages), "unknown"),
             "needs_review": any(part["needs_review"] for part in segments),
             "duration_ms": segments[-1]["end_ms"], "segments": segments,
         }
+        if context is not None:
+            completed_speech = [part for part in segments if part["status"] == "ok"]
+            decisions = [part.get("context_decision") for part in completed_speech]
+            aggregate_decision = "context_decode_failed_keep_unbiased" if "context_decode_failed_keep_unbiased" in decisions else (
+                "empty_effective_term_list" if decisions and all(reason == "empty_effective_term_list" for reason in decisions) else "segmented")
+            result.update(context_applied=bool(completed_speech) and all(part.get("context_applied") is True for part in completed_speech),
+                          context_hash=context["profile_hash"], context_version=CONTEXT_VERSION,
+                          context_language_policy=context["language_policy"], context_wire_hash=context_wire_hash(context),
+                          context_effective_hash=effective_context_hash(context),
+                          context_decision="silence_gate" if status == "silence" else aggregate_decision,
+                          context_decode_performed=any(part.get("context_decode_performed", part.get("context_applied", False)) for part in segments))
+            if completed_speech and all(part.get("selected_candidate") == "baseline" for part in completed_speech):
+                result["selected_candidate"] = "baseline"
+        return result
 
     def _transcribe_wav(
         self, wav_bytes: bytes, segment_id: str, request_id: str, timeout: float,
-        *, start_ms: int = 0, end_ms: int | None = None,
+        *, start_ms: int = 0, end_ms: int | None = None, context: dict | None = None,
     ) -> dict[str, Any]:
         if not 0 < len(wav_bytes) <= 1024 * 1024:
             raise ASRIntegrationError("audio_too_long", 413, "录音超过单段识别大小限制")
@@ -256,10 +322,13 @@ class LocalHTTPASRAdapter:
             metadata["end_ms"] = end_ms
         query = urlencode(metadata)
         connection = HTTPConnection(self.host, self.port, timeout=timeout)
+        headers = {"Content-Type": "audio/wav", "Content-Length": str(len(wav_bytes))}
+        if context is not None:
+            headers["X-ASR-Context"] = encode_context_header(context)
         try:
             connection.request(
                 "POST", "/v1/transcribe/wav?" + query, wav_bytes,
-                {"Content-Type": "audio/wav", "Content-Length": str(len(wav_bytes))},
+                headers,
             )
             response = connection.getresponse()
             status = response.status
@@ -286,6 +355,21 @@ class LocalHTTPASRAdapter:
             raise ASRIntegrationError("asr_invalid_response", 502, "识别服务返回了无效响应")
         if payload.get("request_id") != request_id or payload.get("segment_id") != segment_id:
             raise ASRIntegrationError("asr_invalid_response", 502, "识别结果与本次录音不匹配")
+        silence_gate = (payload.get("status") == "silence" and payload.get("context_applied") is False
+                        and payload.get("context_decision") == "silence_gate"
+                        and context is not None and payload.get("context_wire_hash") == context_wire_hash(context))
+        safe_unbiased_fallback = (payload.get("status") == "ok" and payload.get("context_applied") is False
+            and payload.get("context_decode_performed") is False
+            and payload.get("context_decision") in {"context_decode_failed_keep_unbiased", "empty_effective_term_list"})
+        if context is not None and ((payload.get("context_applied") is not True and not silence_gate and not safe_unbiased_fallback)
+                or payload.get("context_hash") != context["profile_hash"]
+                or payload.get("context_version") != CONTEXT_VERSION
+                or payload.get("context_wire_hash") != context_wire_hash(context)):
+            raise ASRIntegrationError("asr_context_not_applied", 502, "识别服务没有确认应用本次术语，未接收该草稿", True)
+        if context is not None and payload.get("context_wire_hash") is not None and payload["context_wire_hash"] != context_wire_hash(context):
+            raise ASRIntegrationError("asr_context_not_applied", 502, "识别服务确认的术语或语言策略与本次请求不同", True)
+        if context is not None and payload.get("context_effective_hash") is not None and payload["context_effective_hash"] != effective_context_hash(context):
+            raise ASRIntegrationError("asr_context_not_applied", 502, "识别服务确认的有效词表与本次请求不同", True)
         result_status = payload.get("status")
         if result_status not in {"ok", "silence"}:
             raise ASRIntegrationError("asr_unavailable", 503, "本地识别服务未能生成草稿", True)
@@ -294,7 +378,7 @@ class LocalHTTPASRAdapter:
             raise ASRIntegrationError("asr_invalid_response", 502, "识别服务返回了空白或无效草稿")
         if result_status == "silence":
             text = ""
-        return {
+        result = {
             "request_id": request_id,
             "segment_id": segment_id,
             "status": result_status,
@@ -302,6 +386,14 @@ class LocalHTTPASRAdapter:
             "language_guess": payload.get("language_guess") if isinstance(payload.get("language_guess"), str) else "unknown",
             "needs_review": bool(payload.get("needs_review", False)),
         }
+        if context is not None:
+            result.update(context_applied=payload.get("context_applied") is True, context_hash=context["profile_hash"], context_version=CONTEXT_VERSION,
+                          context_language_policy=context["language_policy"], context_wire_hash=context_wire_hash(context))
+            result["context_effective_hash"] = effective_context_hash(context)
+            for field in ("context_decision", "context_decode_performed", "context_decode_attempted", "selected_candidate"):
+                if field in payload:
+                    result[field] = payload[field]
+        return result
 
 
 class ModelRegistry:
@@ -314,7 +406,7 @@ class ModelRegistry:
         self.llm: LLMAdapter = UnavailableModelAdapter("llm", bool(settings.llm_url))
         self.tts: TTSAdapter = UnavailableModelAdapter("tts", bool(settings.tts_url))
 
-    def status(self) -> dict[str, Any]:
+    def status(self, *, probe_asr: bool = False) -> dict[str, Any]:
         capabilities = []
         for capability, url, env_name, purpose in (
             ("asr", self.settings.asr_url, "RETEST_ASR_URL", "语音转写"),
@@ -339,6 +431,8 @@ class ModelRegistry:
                     else "本地模型尚未接入"
                 ),
             })
+        if probe_asr and isinstance(self.asr, LocalHTTPASRAdapter):
+            capabilities[0].update(self.asr.probe(), checked_at=utc_now())
         return {
             "mode": "loopback_model_experiment" if self.settings.agent_model_experiment else "local_only",
             "capabilities": capabilities,

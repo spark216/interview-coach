@@ -1,4 +1,4 @@
-import type { AsrDraftResult, AsrDraftSegment, SessionConfig } from '../types';
+import type { AsrContextPreview, AsrDraftResult, AsrDraftSegment, SessionConfig } from '../types';
 import {
   dict,
   normalizeAttempt,
@@ -13,8 +13,7 @@ import {
   optionalText,
 } from './normalize';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
-const API_TOKEN = import.meta.env.VITE_INTERVIEW_TOKEN as string | undefined;
+// The loopback proxy adds the API token. Client bundles never receive it.
 
 const errorLabels: Record<string, string> = {
   session_revision_conflict: '会话状态已更新。请重新读取后继续，原回答不会被覆盖。',
@@ -40,6 +39,10 @@ const errorLabels: Record<string, string> = {
   asr_contract_error: '识别服务接口不一致，请检查转码与转发配置。',
   asr_invalid_response: '识别服务返回了无法确认的结果，请重试或手动填写。',
   asr_unavailable: '无法连接本地识别服务。录音和文字已保留，可稍后重试或手动填写。',
+  asr_context_expired: '术语上下文已过期或服务已重启，请重新预览术语后生成草稿。',
+  asr_context_unsupported: '当前识别服务不支持简历术语。可以关闭术语增强继续转写，或连接支持上下文的识别服务。',
+  asr_context_not_applied: '识别服务没有确认应用本次术语，未接收该草稿。请检查服务或关闭增强后重新生成。',
+  asr_context_invalid: '术语上下文不符合要求，请缩短项目描述或调整确认词。',
   ffmpeg_unavailable: '本机缺少音频转码工具，无法生成草稿。',
 };
 
@@ -60,11 +63,10 @@ async function request(path: string, init: RequestInit = {}): Promise<unknown> {
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (API_TOKEN) headers.set('X-Interview-Token', API_TOKEN);
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    response = await fetch(path, { ...init, headers, mode: 'same-origin' });
   } catch (reason) {
     if (reason instanceof Error && reason.name === 'AbortError') throw reason;
     throw new ApiError('无法连接本地服务。请确认 API 已在 127.0.0.1:8767 启动。', 0);
@@ -125,6 +127,13 @@ function parseDraftSegment(input: unknown): AsrDraftSegment {
   return {
     id, startMs, endMs, status, text, languageGuess: optionalText(raw.language_guess, 'unknown'),
     needsReview: optionalBoolean(raw.needs_review) ?? false, errorMessage: optionalText(dict(raw.error).message),
+    contextApplied: optionalBoolean(raw.context_applied) ?? undefined,
+    contextHash: optionalText(raw.context_hash) || undefined,
+    contextLanguagePolicy: optionalText(raw.context_language_policy) || undefined,
+    contextWireHash: optionalText(raw.context_wire_hash) || undefined,
+    contextDecision: optionalText(raw.context_decision) || undefined,
+    contextEffectiveHash: optionalText(raw.context_effective_hash) || undefined,
+    selectedCandidate: optionalText(raw.selected_candidate) || undefined,
   };
 }
 
@@ -160,6 +169,12 @@ export function mergeDraftSegment(draft: AsrDraftResult, recovered: AsrDraftSegm
   if (!previous || previous.startMs !== recovered.startMs || previous.endMs !== recovered.endMs) {
     throw invalidDraftSegment();
   }
+  const sameContext = draft.contextEffectiveHash ? recovered.contextEffectiveHash === draft.contextEffectiveHash
+    : recovered.contextHash === draft.contextHash && recovered.contextLanguagePolicy === draft.contextLanguagePolicy
+      && recovered.contextWireHash === draft.contextWireHash;
+  if (draft.contextHash && !sameContext) {
+    throw new ApiError('补转使用的术语或语言策略与原草稿不同，请重新生成完整草稿。', 409, 'asr_context_mismatch');
+  }
   const segments = draft.segments.map(part => part.id === recovered.id ? recovered : part);
   const status = segmentedDraftStatus(segments);
   const languages = new Set(segments.filter(part => part.status === 'ok' && part.languageGuess !== 'unknown')
@@ -167,17 +182,27 @@ export function mergeDraftSegment(draft: AsrDraftResult, recovered: AsrDraftSegm
   const text = status === 'failed' ? '' : segments
     .filter(part => part.status !== 'silence')
     .map(part => part.status === 'ok' ? part.text : draftGap(part)).join('\n');
+  const speech = segments.filter(part => part.status === 'ok');
+  const contextMetadata = draft.contextId ? {
+    contextApplied: speech.length > 0 && speech.every(part => part.contextApplied === true),
+    contextDecision: status === 'silence' ? 'silence_gate'
+      : speech.some(part => part.contextDecision === 'context_decode_failed_keep_unbiased') ? 'context_decode_failed_keep_unbiased'
+        : speech.length > 0 && speech.every(part => part.contextDecision === 'empty_effective_term_list') ? 'empty_effective_term_list' : 'segmented',
+    selectedCandidate: speech.length > 0 && speech.every(part => part.selectedCandidate === 'baseline') ? 'baseline' : undefined,
+  } : {};
   return {
     ...draft, segments, status, text,
     languageGuess: languages.size > 1 ? 'mixed' : (languages.values().next().value ?? 'unknown'),
     needsReview: segments.some(part => part.needsReview),
+    ...contextMetadata,
   };
 }
 
-function draftUpload(blob: Blob): FormData {
+function draftUpload(blob: Blob, contextId?: string): FormData {
   const extension = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : blob.type.includes('wav') ? 'wav' : 'webm';
   const form = new FormData();
   form.append('file', blob, `recording.${extension}`);
+  if (contextId) form.append('context_id', contextId);
   return form;
 }
 
@@ -207,9 +232,31 @@ export const api = {
       duration_ms: Math.round(input.durationMs),
     })));
   },
-  async asrDraft(blob: Blob, signal?: AbortSignal, segmented = false): Promise<AsrDraftResult> {
+  async asrContext(resumeText: string, questionText: string, confirmedTerms: string[] = []): Promise<AsrContextPreview> {
+    const raw = dict(await request('/api/asr/context', jsonBody({
+      resume_text: resumeText, question_text: questionText, confirmed_terms: confirmedTerms,
+    })));
+    const profile = dict(raw.profile);
+    const contextId = optionalText(raw.context_id);
+    if (!/^[a-f0-9]{32}$/.test(contextId) || !Array.isArray(profile.hotwords)) {
+      throw new ApiError('术语预览返回无效结果。', 502, 'asr_context_invalid');
+    }
+    return {
+      contextId, expiresInSeconds: typeof raw.expires_in_s === 'number' ? raw.expires_in_s : 0,
+      hotwords: profile.hotwords.filter((word): word is string => typeof word === 'string'),
+      suggestions: Array.isArray(profile.suggestions) ? profile.suggestions.map(item => {
+        const entry = dict(item);
+        return { term: optionalText(entry.canonical, optionalText(entry.term)), reason: optionalText(entry.reason, '相关术语建议') };
+      }).filter(item => item.term) : [],
+      profileHash: optionalText(profile.profile_hash),
+      agentStatus: optionalText(raw.agent_status, 'catalog_only'),
+      languagePolicy: optionalText(raw.language_policy, 'auto'),
+      effectiveHash: optionalText(raw.context_effective_hash),
+    };
+  },
+  async asrDraft(blob: Blob, signal?: AbortSignal, segmented = false, contextId?: string): Promise<AsrDraftResult> {
     const path = segmented ? '/api/asr/draft?segmented=true' : '/api/asr/draft';
-    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob), signal }));
+    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob, contextId), signal }));
     const status = optionalText(raw.status);
     if (status !== 'ok' && status !== 'silence' && !(segmented && (status === 'partial' || status === 'failed'))) {
       throw new ApiError('识别服务返回了无法确认的状态。', 502, 'asr_invalid_response');
@@ -218,6 +265,7 @@ export const api = {
     if (segmented && status !== segmentedDraftStatus(segments)) {
       throw new ApiError('分段状态与转写结果不一致。请回听录音或重试。', 502, 'asr_invalid_response');
     }
+    if (contextId && raw.context_id !== contextId) throw new ApiError('术语上下文与本次请求不匹配。', 502, 'asr_context_invalid');
     return {
       requestId: optionalText(raw.request_id),
       segmentId: optionalText(raw.segment_id),
@@ -226,11 +274,21 @@ export const api = {
       languageGuess: optionalText(raw.language_guess, 'unknown'),
       needsReview: optionalBoolean(raw.needs_review) ?? false,
       segments,
+      contextId: contextId || undefined,
+      contextApplied: optionalBoolean(raw.context_applied) ?? undefined,
+      contextHash: optionalText(raw.context_hash) || undefined,
+      contextLanguagePolicy: optionalText(raw.context_language_policy) || undefined,
+      contextWireHash: optionalText(raw.context_wire_hash) || undefined,
+      contextDecision: optionalText(raw.context_decision) || undefined,
+      contextEffectiveHash: optionalText(raw.context_effective_hash) || undefined,
+      selectedCandidate: optionalText(raw.selected_candidate) || undefined,
     };
   },
-  async retryAsrSegment(blob: Blob, segmentId: string, signal: AbortSignal): Promise<AsrDraftSegment> {
+  async retryAsrSegment(blob: Blob, segmentId: string, signal: AbortSignal, contextId?: string): Promise<AsrDraftSegment> {
     const path = `/api/asr/draft/segments/${encodeURIComponent(segmentId)}/retry`;
-    const segment = parseDraftSegment(await request(path, { method: 'POST', body: draftUpload(blob), signal }));
+    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob, contextId), signal }));
+    if (contextId && raw.context_id !== contextId) throw new ApiError('补转术语上下文与原草稿不匹配。', 502, 'asr_context_invalid');
+    const segment = parseDraftSegment(raw);
     if (segment.id !== segmentId || (segment.status !== 'ok' && segment.status !== 'silence')) throw invalidDraftSegment();
     return segment;
   },
@@ -282,11 +340,9 @@ export const api = {
     return normalizeModels(await request('/api/models/status'));
   },
   async audio(attemptId: string): Promise<Blob> {
-    const headers = new Headers();
-    if (API_TOKEN) headers.set('X-Interview-Token', API_TOKEN);
     let response: Response;
     try {
-      response = await fetch(`${API_BASE}/api/attempts/${encodeURIComponent(attemptId)}/audio`, { headers });
+      response = await fetch(`/api/attempts/${encodeURIComponent(attemptId)}/audio`, { mode: 'same-origin' });
     } catch {
       throw new ApiError('无法读取录音，请检查本地 API 服务。', 0);
     }

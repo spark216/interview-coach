@@ -10,9 +10,12 @@
     "dev:agent-fixture": "node scripts/dev.mjs --agent-fixture",
     "dev:agent-model": "node scripts/dev.mjs --agent-model",
     "dev:local-asr": "node scripts/dev.mjs --local-asr",
+    "dev:gpu-asr": "node scripts/dev.mjs --gpu-asr",
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",
-    "test:browser": "node tests/browser/segmented-draft.cjs && node tests/browser/upload-recovery.cjs && node tests/browser/project-follow-up.cjs",
+    "test:browser": "node tests/browser/segmented-draft.cjs && node tests/browser/upload-recovery.cjs && node tests/browser/project-follow-up.cjs && node tests/browser/asr-context.cjs",
+    "test:browser:context": "node tests/browser/asr-context.cjs",
+    "test:browser:local-asr": "node tests/browser/local-asr.cjs",
     "preview": "vite preview --host 127.0.0.1 --port 5173"
   },
   "dependencies": {

@@ -104,6 +104,7 @@ export function PracticePanel({ topicId, question, onSaved }: PracticePanelProps
       <AudioRecorder value={recording} onChange={setCapturedRecording} disabled={saving || Boolean(attempt)} />
       {!attempt && <AsrDraftPanel key={panelKey} recording={recording} transcript={transcript}
         disabled={saving} onApply={setTranscript} tone="light" scope={draftScope}
+        questionText={question?.prompt}
         restoredDraft={restoredDraft} onRestore={restoreDraft} />}
       <div className="transcript-field">
         <label htmlFor={`transcript-${topicId}`}>手动转写与回答要点 <span>必填</span></label>

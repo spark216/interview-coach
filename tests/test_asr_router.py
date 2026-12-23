@@ -84,7 +84,8 @@ class RouterTests(unittest.TestCase):
         return router.transcribe(audio_path="clip.wav", segment_id="s1", **kwargs)
 
     def test_english_uses_sensevoice_once(self):
-        result = self.call(self.router(prediction("Good afternoon dear professors", "<|en|>Good afternoon dear professors")))
+        example = "The query returns five sorted items"
+        result = self.call(self.router(prediction(example, "<|en|>" + example)))
         self.assertEqual(result["route"], "sensevoice")
         self.assertEqual(self.workers["paraformer_hotword10"].calls, 0)
         self.assertFalse(result["fallback_used"])

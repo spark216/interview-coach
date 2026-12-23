@@ -15,6 +15,17 @@ export function AppLayout() {
   const location = useLocation();
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
+    const onResize = () => { if (window.innerWidth > 900) setMenuOpen(false); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [menuOpen]);
 
   return (
     <div className="app-shell">
@@ -23,14 +34,14 @@ export function AppLayout() {
         <button className="icon-button" aria-label={menuOpen ? '关闭导航' : '打开导航'} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
           <Icon name={menuOpen ? 'close' : 'menu'} />
         </button>
-        <span className="mobile-brand">复试工作台</span>
+        <span className="mobile-brand">聆析 · 面试工作台</span>
         <span className="privacy-dot">本地</span>
       </header>
       {menuOpen && <button className="nav-scrim" aria-label="关闭导航" onClick={() => setMenuOpen(false)} />}
       <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
         <div className="brand-block">
-          <div className="brand-seal" aria-hidden="true"><span>问</span><span>答</span></div>
-          <div><strong>复试工作台</strong><span>把回答留成证据</span></div>
+          <div className="brand-seal" aria-hidden="true"><span>聆</span><span>析</span></div>
+          <div><strong>聆析 Lingxi</strong><span>双语面试工作台</span></div>
         </div>
         <nav className="main-nav" aria-label="主要导航">
           {navigation.map((item) => (
