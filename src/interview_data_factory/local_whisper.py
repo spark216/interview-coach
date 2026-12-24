@@ -33,12 +33,17 @@ class DecodeSettings:
     speech_gate: bool = True
     reuse_encoder: bool = False
     reuse_frontend: bool = False
+    cpu_threads: int = 4
 
     def __post_init__(self) -> None:
         if self.device not in PRECISIONS or self.precision not in PRECISIONS[self.device]:
             raise ValueError("Unsupported Whisper device or compute type")
         if type(self.beam_size) is not int or not 1 <= self.beam_size <= 10:
             raise ValueError("beam_size must be between 1 and 10")
+        if type(self.cpu_threads) is not int or not 1 <= self.cpu_threads <= 64:
+            raise ValueError("cpu_threads must be between 1 and 64")
+        if self.device != "cpu" and self.cpu_threads != 4:
+            raise ValueError("CPU thread tuning is only supported for CPU inference")
         if type(self.speech_gate) is not bool:
             raise ValueError("speech_gate must be boolean")
         if type(self.reuse_encoder) is not bool:
@@ -232,7 +237,7 @@ def load_decoder(directory: Path, settings: DecodeSettings) -> FasterWhisperDeco
             return detect(*args, **kwargs)
 
     model = ScopedWhisperModel(str(directory), device=settings.device, compute_type=settings.precision,
-                               cpu_threads=4, num_workers=1, local_files_only=True)
+                               cpu_threads=settings.cpu_threads, num_workers=1, local_files_only=True)
     if settings.reuse_frontend:
         model.feature_extractor = ScopedFeatures(model.feature_extractor, encoder)
     return FasterWhisperDecoder(model, revision, settings, encoder)

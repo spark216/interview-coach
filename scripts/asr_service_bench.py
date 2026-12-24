@@ -173,13 +173,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-dir", type=Path, default=os.environ.get("RETEST_WHISPER_MODEL_DIR") or DEFAULT_MODEL_DIR)
     parser.add_argument("--device", choices=PRECISIONS, default="cpu")
+    parser.add_argument("--cpu-threads", type=int, default=4, help="CPU threads per decoder")
     parser.add_argument("--rounds", type=int, choices=range(1, 21), default=4)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Use a new aggregate report path")
     clips = samples(args.prepared, args.bound)
     cuda = args.device == "cuda"
-    settings = DecodeSettings(args.device, PRECISIONS[args.device][0], 5, True, cuda, cuda)
+    settings = DecodeSettings(args.device, PRECISIONS[args.device][0], 5, True, cuda, cuda,
+                              cpu_threads=args.cpu_threads)
     started = time.perf_counter()
     decoder = load_decoder(args.model_dir, settings)
     load_ms = round((time.perf_counter() - started) * 1000, 2)

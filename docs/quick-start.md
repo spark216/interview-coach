@@ -45,6 +45,8 @@ npm.cmd --prefix apps/web run dev:gpu-asr
 
 「模型状态」应显示 `faster-whisper-cuda-float16-context-v2` 或 `faster-whisper-cpu-int8-context-v2`。执行一次转写后刷新此页，核对计时和失败数。设备不支持指定精度时，启动器明确报错。可换用 CPU 入口。
 
+CPU 版默认使用 4 个计算线程。可在启动前用 `$env:RETEST_WHISPER_CPU_THREADS = '6'` 指定 1 到 64 之间的整数，重启后从终端的 `cpu_threads` 字段核对。用 `Remove-Item Env:RETEST_WHISPER_CPU_THREADS` 取消设置。GPU 模式忽略这个环境变量。单独运行 `scripts/asr_whisper_service.py` 时，`--cpu-threads` 优先。见[本机线程数对照](37-asr-serving.md#cpu-threads)。
+
 GPU 服务默认在单次请求中复用相同的声学特征、语言判定和编码结果。CPU 默认关闭该优化。可在启动前设置 `RETEST_WHISPER_REUSE` 为 `none`、`encoder` 或 `frontend`。模型状态页会显示实际调用和复用次数。见[推理性能实验](36-asr-performance.md)。
 
 转写时可在「模型状态」刷新队列占用。单模型按顺序处理音频，默认允许 1 条运行、最多 3 条等待。队列满时先保留现有草稿，等空闲后再补转。排队时间与模型处理时间分别统计。[本机服务压测](37-asr-serving.md)提供了同时比较两种服务方式的步骤。

@@ -12,12 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from interview_data_factory.local_whisper import (
-    DecodeSettings, FasterWhisperDecoder, RequestEncoder, ScopedFeatures, make_engine, snapshot_revision,
+    DecodeSettings, FasterWhisperDecoder, RequestEncoder, ScopedFeatures, load_decoder, make_engine, snapshot_revision,
 )
 from scripts.asr_context_audio import bind_audio, sha
 from scripts.asr_context_eval import prepare, read_jsonl, stable_hash, write_json, write_jsonl
 from scripts.asr_compare_runs import compare
 from scripts.asr_whisper_eval import load_jobs, run_job
+from scripts.asr_whisper_service import cpu_threads
 from scripts.synthetic_context_config import example_config
 
 
@@ -136,6 +137,37 @@ class LocalWhisperTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 DecodeSettings(*args)
 
+    def test_cpu_threads_are_explicit_and_isolated_from_cuda(self):
+        self.assertEqual(DecodeSettings().describe()["cpu_threads"], 4)
+        for invalid in (True, None, 0, -1, 2.5, 65):
+            with self.subTest(threads=invalid), self.assertRaises(ValueError):
+                DecodeSettings(cpu_threads=invalid)
+        with self.assertRaises(ValueError):
+            DecodeSettings("cuda", "float16", cpu_threads=6)
+        with patch.dict("os.environ", RETEST_WHISPER_CPU_THREADS="6"):
+            self.assertEqual(cpu_threads("cpu", None), 6)
+            self.assertEqual(cpu_threads("cpu", 2), 2)
+            self.assertEqual(cpu_threads("cuda", None), 4)
+        with patch.dict("os.environ", RETEST_WHISPER_CPU_THREADS="bad"):
+            with self.assertRaisesRegex(ValueError, "RETEST_WHISPER_CPU_THREADS"):
+                cpu_threads("cpu", None)
+            self.assertEqual(cpu_threads("cuda", None), 4)
+
+    @patch("interview_data_factory.local_whisper.snapshot_revision", return_value="local")
+    def test_cpu_threads_reach_the_single_offline_worker(self, _revision):
+        built = MagicMock()
+
+        class StubWhisper:
+            def __init__(self, *args, **kwargs):
+                built(*args, **kwargs)
+
+        modules = {"ctranslate2": SimpleNamespace(get_supported_compute_types=lambda device: {"int8"}),
+                   "faster_whisper": SimpleNamespace(WhisperModel=StubWhisper)}
+        with patch.dict("sys.modules", modules), patch.dict("os.environ"):
+            load_decoder(self.root, DecodeSettings(cpu_threads=6))
+        built.assert_called_once_with(str(self.root.resolve()), device="cpu", compute_type="int8",
+                                      cpu_threads=6, num_workers=1, local_files_only=True)
+
     @patch("interview_data_factory.local_whisper.read_pcm")
     def test_paired_inference_reuses_encoding_but_does_not_reuse_text(self, _pcm):
         encoder = RequestEncoder(True)
@@ -235,6 +267,30 @@ class PairedRunTests(unittest.TestCase):
             write_jsonl(self.right / 'predictions.jsonl', bad)
             with self.assertRaises(ValueError):
                 compare(self.left, self.right)
+
+    def test_threads_and_reuse_cannot_change_together(self):
+        metadata = self.right / 'run.json'
+        report = json.loads(metadata.read_text('utf-8'))
+
+        def change(**kwargs):
+            report['config'].update(kwargs)
+            report['decoding_hash'] = stable_hash(report['config'])
+            write_json(metadata, report)
+            write_jsonl(self.right / 'predictions.jsonl',
+                        [dict(r, decoding_hash=report['decoding_hash']) for r in self.rows])
+
+        change(cpu_threads=6)
+        with self.assertRaisesRegex(ValueError, 'decoding options'):
+            compare(self.left, self.right, vary_cpu_threads=True)
+        change(reuse_encoder=False)
+        with self.assertRaisesRegex(ValueError, 'vary-cpu-threads'):
+            compare(self.left, self.right)
+        result = compare(self.left, self.right, vary_cpu_threads=True)
+        self.assertEqual((result['before_cpu_threads'], result['after_cpu_threads']), (4, 6))
+        self.assertTrue(result['outputs_match'])
+        change(cpu_threads=True)
+        with self.assertRaises(ValueError):
+            compare(self.left, self.right, vary_cpu_threads=True)
 
     def test_pair_comparison_demands_identical_parameters_except_reuse(self):
         metadata = self.right / 'run.json'

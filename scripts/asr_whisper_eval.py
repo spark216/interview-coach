@@ -136,6 +136,7 @@ def main() -> None:
     parser.add_argument("--device", choices=PRECISIONS, default="cpu")
     parser.add_argument("--precision")
     parser.add_argument("--beam-size", type=int, default=5)
+    parser.add_argument("--cpu-threads", type=int, default=4, help="CPU threads per decoder")
     parser.add_argument("--policy", choices=("direct", "guarded"), default="guarded")
     parser.add_argument("--no-speech-gate", action="store_true")
     parser.add_argument("--reuse-encoder", action="store_true", help="Reuse byte-identical Mel windows per request")
@@ -147,7 +148,7 @@ def main() -> None:
     jobs = load_jobs(args.prepared, args.bound)
     settings = DecodeSettings(args.device, args.precision or PRECISIONS[args.device][0],
                               args.beam_size, not args.no_speech_gate, args.reuse_encoder or args.reuse_frontend,
-                              args.reuse_frontend)
+                              args.reuse_frontend, cpu_threads=args.cpu_threads)
     decoder = load_decoder(args.model_dir, settings)
     engine = make_engine(args.bound, decoder)
     config = {**settings.describe(), "language": "auto", "policy": args.policy,

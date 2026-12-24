@@ -73,10 +73,23 @@ def _times(rows: list[dict]) -> dict:
             **{key: sum(row[key] for row in rows) if all(key in row for row in rows) else None for key in COUNTERS}}
 
 
-def compare(before: Path, after: Path) -> dict:
+def compare(before: Path, after: Path, *, vary_cpu_threads: bool = False) -> dict:
     base, left = _read(before)
     trial, right = _read(after)
-    configs = [{k: v for k, v in r["config"].items() if k not in REUSE} for r in (base, trial)]
+    configs = [dict(r["config"]) for r in (base, trial)]
+    # Older runs always used four threads. Keep the two experiments independent.
+    threads = [config.pop("cpu_threads", 4) for config in configs]
+    if any(type(n) is not int or not 1 <= n <= 64 for n in threads):
+        raise ValueError("Invalid CPU thread count")
+    if vary_cpu_threads:
+        if any(config.get("device") != "cpu" for config in configs):
+            raise ValueError("CPU thread comparison requires CPU runs")
+    else:
+        if threads[0] != threads[1]:
+            raise ValueError("Use --vary-cpu-threads to compare CPU thread counts")
+        for config in configs:
+            for key in REUSE:
+                config.pop(key, None)
     if configs[0] != configs[1] or base["seed"] != trial["seed"]:
         raise ValueError("Compare the same decoding options and shuffle seed")
     if left.keys() != right.keys():
@@ -93,6 +106,7 @@ def compare(before: Path, after: Path) -> dict:
                           1 - b["total_s"] / a["total_s"] if a["total_s"] else None}
     return {"pairs": len(left), "different_outputs": different, "failed_pairs": failed,
             "outputs_match": different == 0 and failed == 0,
+            "before_cpu_threads": threads[0], "after_cpu_threads": threads[1],
             "before_reuse": {k: base["config"].get(k, False) for k in REUSE},
             "after_reuse": {k: trial["config"].get(k, False) for k in REUSE}, "arms": breakdown}
 
@@ -101,9 +115,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--vary-cpu-threads", action="store_true",
+                        help="Allow CPU thread counts to differ and require identical reuse options")
     opts = parser.parse_args()
     try:
-        result = compare(opts.before, opts.after)
+        result = compare(opts.before, opts.after, vary_cpu_threads=opts.vary_cpu_threads)
     except (KeyError, ValueError, OSError, TypeError, OverflowError):
         parser.error("Invalid run, incomplete predictions or incompatible configurations")
     print(json.dumps(result, allow_nan=False, indent=2))

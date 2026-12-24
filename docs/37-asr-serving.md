@@ -60,3 +60,35 @@ CPU 同发两条时，HTTP P95 从 5.25 秒增加到 5.81 秒。只有 12 条请
 [压测脚本](../scripts/asr_service_bench.py)检查合成输入的绑定和摘要。每次对照按请求核对转写文字、状态、提示摘要与候选选择理由，任意一项不符合预期都会退出。生成的报告只含模型设置、版本和汇总数字。工作台不需要读取报告。若没有模型，也可运行[阻塞引擎测试](../tests/test_asr_dispatch.py)，验证队列满、补转竞争、模型异常和状态探测。
 
 单独启动 `scripts/asr_whisper_service.py` 时，`--max-waiting` 接受 0 到 8，设为 0 时只要模型在忙就拒绝新转写。`--serial-http` 可恢复原来的顺序处理模式用于对照。旧路由和演示服务的处理方式保持原样。
+
+<a id="cpu-threads"></a>
+
+## 本机 CPU 怎样选线程数
+
+`cpu_threads` 控制一个解码器内部的计算线程数。服务仍然串行处理单个模型的请求，排队上限不变。[faster-whisper 1.2.1](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/transcribe.py) 把这个参数交给 CTranslate2 的 `intra_threads`。[CTranslate2 性能建议](https://opennmt.net/CTranslate2/performance.html)提到，选择并行度时应考虑物理核心数。
+
+在 i5-12400F 上，用 Whisper base、CPU INT8、beam 5、自动语言判定和双遍校验做对照。关闭声学复用，保持 `num_workers=1`。先在 4 条较长的合成语音上试了 1、2、4、6 线程，耗时中位数依次约为 3.94、2.82、2.14、1.94 秒。选择 6 线程与原先的 4 线程做下一步对照。
+
+将 24 条带术语的合成语音按时长降序排列，同长时按样例 ID 升序排列。去掉初筛的前 4 条和预热的最后 1 条。用 Python 的 `random.Random(seed).shuffle` 打乱剩下 19 条，种子分别为 41 和 97。同一轮两档按相同顺序处理，每档单独启动进程并预热。第一轮先测 4 线程，第二轮先测 6 线程。两条无语音对照只用于检查输出。
+
+| CPU 线程 | 第一轮总耗时 | 第二轮总耗时 | 两轮合计 | P50 | P95 | 实时率 RTF |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 38.331 s | 38.132 s | 76.463 s | 1.990 s | 2.261 s | 0.502 |
+| 6 | 35.812 s | 35.418 s | 71.231 s | 1.858 s | 2.088 s | 0.468 |
+
+38 次转写中，37 次用时减少，合计下降 **6.84%**。逐项核对 38 次语音和 4 次无语音请求，文字、状态和候选选择理由全部一致。P50 取中位数，P95 取升序第 37 个值。RTF 为处理秒数除以语音秒数。计时从输入检查到返回草稿，包含语音检测与候选选择，排除加载、网络和浏览器转码。其他处理器、后台负载或并发场景需要重新测量。
+
+**复核完整输入。** 按[合成样例说明](35-local-whisper.md#reproduce)生成 `prepared` 和 `bound`，在同一终端执行下面的对照。两档都处理 26 个输入、4 组提示条件，每档 104 个请求。上表只统计筛选后的 19 条语音。
+
+```powershell
+foreach ($n in 4, 6) {
+  & $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_whisper_eval.py --prepared "$dir/prepared" --bound "$dir/bound" --device cpu --cpu-threads $n --seed 41 --output "$dir/all-$n"
+  if ($LASTEXITCODE) { throw 'CPU evaluation failed' }
+}
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_compare_runs.py "$dir/all-4" "$dir/all-6" --vary-cpu-threads
+if ($LASTEXITCODE) { throw 'Different predictions or incompatible runs' }
+```
+
+完整复核的 104 对请求中，96 对返回文字，8 对判定为无语音。两档的文字、状态和候选选择理由逐条一致，无请求失败。四组提示条件下每组均为 34/330 次混合编辑、8/18 次术语命中、0/86 次未说术语误插入。两档使用同一批合成语音。
+
+比较时只允许改变 CPU 线程数。模型、音频、术语、随机种子和复用策略都应相同。旧报告未记录线程数时沿用旧版固定值 4。HTTP 压测脚本也接受 `--cpu-threads`。离线评测和压测均采用显式参数，忽略服务的线程环境变量。
