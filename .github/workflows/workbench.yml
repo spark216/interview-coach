@@ -28,6 +28,13 @@ jobs:
           python -X utf8 -B run_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -B scripts/asr_api_demo.py --fixtures
+      - name: Check noise replay numerics on synthetic windows
+        working-directory: .artifacts/workbench
+        run: |
+          python -m pip install --only-binary=:all: -c services/api/requirements.noise.txt numpy onnxruntime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHONPATH = (Resolve-Path src).Path
+          python -X utf8 -B -m unittest discover -s tests -p test_noise_math.py -v
       - name: Install and build Web app
         working-directory: .artifacts/workbench
         run: |

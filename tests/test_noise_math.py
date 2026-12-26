@@ -11,8 +11,10 @@ from unittest.mock import patch
 HAS_ARRAYS = importlib.util.find_spec("numpy") is not None
 if HAS_ARRAYS:
     import numpy as np
-    from interview_data_factory.noise_features import SAMPLES, features, packed_features
-    from scripts.noise_lab_examples import NOISE, build, choose_threshold, counts, mix, noise_waveform
+    from interview_data_factory.noise_features import PackedLogMel, SAMPLES, features, packed_features
+    from scripts.noise_lab_examples import (
+        NOISE, WindowCounts, build, choose_threshold, counts, mix, noise_waveform, verify_batches,
+    )
 
 
 @unittest.skipUnless(HAS_ARRAYS, "Install NumPy to check the optional acoustic lab")
@@ -27,11 +29,26 @@ class NumericalTests(unittest.TestCase):
             np.testing.assert_allclose(features(wave), features(wave * .25), atol=1e-5)
 
     def test_rejects_invalid_windows_and_keeps_silence_finite(self):
-        for extract in (features, packed_features):
+        for extract in (features, packed_features, PackedLogMel()):
             for bad in (np.ones(19), np.zeros((2, SAMPLES)), np.full(SAMPLES, np.nan)):
                 with self.assertRaises(ValueError):
                     extract(bad)
             self.assertTrue(np.isfinite(extract(np.zeros(SAMPLES))).all())
+
+    def test_reused_workspace_keeps_previous_features_and_zero_padding_intact(self):
+        extract = PackedLogMel()
+        rng = np.random.default_rng(215)
+        wave = rng.standard_normal(SAMPLES).astype(np.float32)
+        first = extract(wave)
+        saved = first.copy()
+        with self.assertRaises(ValueError):
+            extract(np.full(SAMPLES, np.nan))
+        for other in (np.zeros_like(wave), wave[::-1], wave):
+            current = extract(other)
+            self.assertFalse(np.shares_memory(first, current))
+            np.testing.assert_allclose(current, features(other), atol=1e-5)
+            np.testing.assert_array_equal(current, packed_features(other))
+            np.testing.assert_array_equal(first, saved)
 
     def test_rms_pair_and_snr_after_roundtrip(self):
         rng = np.random.default_rng(686)
@@ -58,6 +75,42 @@ class NumericalTests(unittest.TestCase):
             choose_threshold(scores, labels * 0)
         with self.assertRaises(ValueError):
             counts(scores * np.nan, labels, 0.)
+
+    def test_partial_batches_pool_integer_counts_and_validate_each_input(self):
+        total = WindowCounts()
+        with self.assertRaises(ValueError):
+            total.report()
+        total.add(np.array([0.]), np.array([0]), 0.)
+        total.add(np.array([1., -1., -1., 0.]), np.array([1, 0, 1, 1]), 0.)
+        expected = {"windows": 5, "high_noise": 3, "miss": 1, "false_alarm": 1, "accuracy": .6}
+        self.assertEqual(total.report(), expected)
+        for bad in (np.array([np.nan]), np.array([.1, .2]), np.array([])):
+            with self.assertRaises(ValueError):
+                total.add(bad, np.array([1]), 0.)
+        self.assertEqual(total.report(), expected)
+
+    def test_replay_is_lazy_and_keeps_every_feature_in_its_original_group(self):
+        rng = np.random.default_rng(405)
+        pcm = [rng.integers(-12000, 12000, SAMPLES + extra, dtype="<i2").tobytes()
+               for extra in (0, 875, 2200)]
+        sizes = {"matched": 24, "bursts": 6, "taps": 6, "sweep": 6, "clean": 1}
+        with patch("scripts.noise_lab_examples.read_source", return_value=pcm):
+            reference = build(Path("."), "verify", set(), extract=packed_features)
+            with patch("scripts.noise_lab_examples.mix", wraps=mix) as blend:
+                batches = verify_batches(Path("."), set(), extract=PackedLogMel())
+                self.assertEqual(blend.call_count, 0)
+                for index in range(len(pcm)):
+                    for kind, size in sizes.items():
+                        name, block = next(batches)
+                        self.assertEqual(name, kind)
+                        self.assertEqual(blend.call_count, (index + 1) * 42)
+                        self.assertEqual(block.waves, [])
+                        self.assertEqual(block.x.shape, (size, 40, 198))
+                        selected = reference[kind].source == index
+                        for field in ("x", "energy", "y", "source"):
+                            np.testing.assert_array_equal(getattr(block, field), getattr(reference[kind], field)[selected])
+                with self.assertRaises(StopIteration):
+                    next(batches)
 
     def test_replacement_changes_one_quarter_of_windows_without_relabeling(self):
         wave = np.arange(SAMPLES + 1200, dtype="<i2").tobytes()

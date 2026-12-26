@@ -69,6 +69,58 @@
 
 工作台三组测试的原始 P50 分布在 790 至 1,271 微秒之间。系统负载会影响结果，表中按每种实现的全部调用合计，不挑最快的一轮。两个环境都在同一批 1,032 个复核窗口上比对了三个增强模型的 FP32 与 INT8 输出，特征实现变化未引起二分类决定变化。这个优化只用于噪声复测，Whisper 的计时在[另一份报告](36-asr-performance.md)中。
 
+<a id="replay-memory"></a>
+
+### 本机复测需要多少内存
+
+[旧版复测](https://github.com/spark216/interview-coach/blob/f9a9691282cf2c949d92d0923d03db9a362fdab7/services/api/noise_lab.py)先为 24 条合成语音生成全部 1,032 个窗口，再按噪声类型执行推理。仅这些两秒的单声道波形就占约 126 MiB（1,032 × 32,000 × 4 字节）。
+
+[新版复测](../services/api/noise_lab.py)先校验整组源文件，再逐条生成混音。每条语音分成 24、6、6、6、1 个窗口的五批，依次送入两份 INT8 模型。复测期间复用加窗和功率谱数组。同一类的漏检、误报和窗口数分别累加，最后统一计算准确率，避免大小批次权重相同。训练和离线评测仍使用完整分组。
+
+2026 年 12 月 26 日在 Windows、i5-12400F、Python 3.12.13、NumPy 2.5.5 和 ONNX Runtime 1.32.0 上进行六轮对照。两份图均使用单线程 CPU，每次启动独立进程，每轮交替谁先运行。下表取各版本六次运行的中位数。
+
+| 复测指标 | 整组处理 | 按语音分批 |
+| --- | ---: | ---: |
+| 进程峰值工作集 | 237.9 MiB | **80.8 MiB** |
+| 一次送入模型的最大窗口数 | 576 | 24 |
+| 两份图合计调用次数 | 10 | 240 |
+| 从加载模型到汇总完成 | 1,875.1 ms | 1,828.3 ms |
+| 进程 CPU 时间 | 1,937.5 ms | 1,968.8 ms |
+
+[进程峰值工作集](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex)包含解释器和依赖。旧版六次为 237.7–238.9 MiB，新版为 80.4–81.0 MiB，峰值中位数降低 **66.04%**。分批增加了推理调用次数，进程 CPU 时间略有上升。两组墙钟耗时范围重叠，后台负载也有变化，无法据此确认加速。测量范围限于噪声复测进程，未加载 Whisper，也未测量 GPU 显存。
+
+按噪声类型和组内顺序配对，1,032 个窗口的特征、标签和能量分数逐项相同，两份模型的 **2,064 对原始输出分数**也逐项相同。另用 NumPy 1.26.4 和 ONNX Runtime 1.19.2 在同一环境内对照两版，结果同样一致。十二次完整复测返回的五组统计全部相同。
+
+<details>
+<summary>在 Windows 下复查一次进程峰值和用时</summary>
+
+完成下方第 1 至 3 步，保持主种子 1729。用同一份模型、输入和解释器，分别在两个版本的仓库根目录执行。跨目录执行前把 `$example` 和 `$lab` 设为绝对路径。上表用工作台解释器，复现时可将 `$lab` 换成 `$env:INTERVIEW_PYTHON`。如需比较中位数，每版跑六次，按轮交换先后顺序。
+
+```powershell
+$experiment = (Resolve-Path $example).Path
+@'
+import ctypes as c
+import sys
+from pathlib import Path
+sys.path[:0] = [str(Path.cwd() / "src"), str(Path.cwd())]
+from services.api.noise_lab import NoiseLab
+
+class Counters(c.Structure):
+    _fields_ = [("cb", c.c_uint32), ("faults", c.c_uint32),
+                ("peak", c.c_size_t), ("other", c.c_size_t * 7)]
+
+report = NoiseLab(Path(sys.argv[1])).run()
+mem = Counters()
+mem.cb = c.sizeof(mem)
+handle = c.c_void_p(-1)  # Current process
+if not c.windll.psapi.GetProcessMemoryInfo(handle, c.byref(mem), mem.cb):
+    raise c.WinError()
+print(round(mem.peak / 2**20, 2), "MiB", report["elapsed_ms"], "ms")
+'@ | & $lab -I -X utf8 -B - $experiment
+```
+
+</details>
+
 ## 在本机复现
 
 仓库只带代码、生成器和汇总数字。没有语音文件、训练产物和逐条结果。直接运行[工作台](quick-start.md)即可查看固定图表。要执行模型，下面的步骤会在新的本机目录生成输入、训练并导出。请只加载自己生成的模型。摘要检查用于发现文件变化，无法确认外部模型的来源。

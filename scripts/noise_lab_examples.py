@@ -80,18 +80,18 @@ class Examples:
     waves: list
 
 
-def build(root: Path, split: str, seen: set[str], *, transients: bool = False,
-          extract=features, keep_waves=True) -> dict[str, Examples]:
+def _source_windows(root: Path, split: str, seen: set[str], *, transients: bool = False):
+    """Keep one RNG stream for the split, yielding one source's windows at a time."""
     if transients and split != "train":
         raise ValueError("Transient replacements are limited to training")
     sources = read_source(root, split, seen)
     rng = np.random.default_rng({"train": 255, "dev": 257, "eval": 259, "verify": 261}[split])
     replacement = np.random.default_rng(8851)
-    rows = {"matched": []}
     extra = {"eval": ("bursts",), "verify": ("bursts", "taps", "sweep")}.get(split, ())
-    if extra:
-        rows.update({kind: [] for kind in (*extra, "clean")})
     for index, blob in enumerate(sources):
+        rows = {"matched": []}
+        if extra:
+            rows.update({kind: [] for kind in (*extra, "clean")})
         waveform = np.frombuffer(blob, dtype="<i2").astype(np.float64) / 32768
         span = len(waveform) - SAMPLES
         starts = rng.integers(0, span + 1, 3) if split == "train" else [span // 2]
@@ -108,24 +108,66 @@ def build(root: Path, split: str, seen: set[str], *, transients: bool = False,
                 for level in LEVELS:
                     clip = mix(signal, noise, level, gain_db)
                     rows[group].append((clip, int(level <= 0), index))
-    examples = {}
-    for group, cases in rows.items():
-        waves, labels, indices = zip(*cases)
-        examples[group] = Examples(np.stack([extract(wave) for wave in waves]),
-                                   np.asarray(labels, dtype=np.int64),
-                                   np.asarray([energy_score(wave) for wave in waves]),
-                                   np.asarray(indices), list(waves) if keep_waves and extra else [])
-    return examples
+        yield rows
+
+
+def _examples(cases, extract, keep_waves: bool) -> Examples:
+    waves, labels, indices = zip(*cases)
+    return Examples(np.stack([extract(wave) for wave in waves]),
+                    np.asarray(labels, dtype=np.int64),
+                    np.asarray([energy_score(wave) for wave in waves]),
+                    np.asarray(indices), list(waves) if keep_waves else [])
+
+
+def verify_batches(root: Path, seen: set[str], *, extract=features):
+    """Emit the five conditions for each source without saving their waveforms."""
+    for rows in _source_windows(root, "verify", seen):
+        for group, cases in rows.items():
+            yield group, _examples(cases, extract, False)
+        # Release these clips before requesting the next source from the generator.
+        del rows, cases
+
+
+def build(root: Path, split: str, seen: set[str], *, transients: bool = False,
+          extract=features, keep_waves=True) -> dict[str, Examples]:
+    rows = {}
+    for source in _source_windows(root, split, seen, transients=transients):
+        for group, cases in source.items():
+            rows.setdefault(group, []).extend(cases)
+    retain = keep_waves and split in ("eval", "verify")
+    return {group: _examples(cases, extract, retain) for group, cases in rows.items()}
+
+
+@dataclass
+class WindowCounts:
+    """Pool integer counts before rounding the accuracy, even for uneven batches."""
+    windows: int = 0
+    high_noise: int = 0
+    miss: int = 0
+    false_alarm: int = 0
+
+    def add(self, scores, labels, threshold):
+        if (scores.ndim != 1 or scores.shape != labels.shape or not len(scores) or not np.isfinite(scores).all()
+                or not np.isfinite(threshold) or not np.isin(labels, [0, 1]).all()):
+            raise ValueError("Invalid scores or labels")
+        flagged, positive = scores.astype(np.float64) >= threshold, labels == 1
+        self.windows += len(scores)
+        self.high_noise += int(positive.sum())
+        self.miss += int((positive & ~flagged).sum())
+        self.false_alarm += int((~positive & flagged).sum())
+
+    def report(self) -> dict:
+        if not self.windows:
+            raise ValueError("Expected verification windows")
+        return {"windows": self.windows, "high_noise": self.high_noise,
+                "miss": self.miss, "false_alarm": self.false_alarm,
+                "accuracy": round(1 - (self.miss + self.false_alarm) / self.windows, 6)}
 
 
 def counts(scores, labels, threshold):
-    if (scores.shape != labels.shape or not len(scores) or not np.isfinite(scores).all()
-            or not np.isfinite(threshold) or not np.isin(labels, [0, 1]).all()):
-        raise ValueError("Invalid scores or labels")
-    flagged, positive = scores.astype(np.float64) >= threshold, labels == 1
-    miss, false = int((positive & ~flagged).sum()), int((~positive & flagged).sum())
-    return {"windows": len(scores), "high_noise": int(positive.sum()), "miss": miss, "false_alarm": false,
-            "accuracy": round(1 - (miss + false) / len(scores), 6)}
+    total = WindowCounts()
+    total.add(scores, labels, threshold)
+    return total.report()
 
 
 def choose_threshold(dev_scores, labels):

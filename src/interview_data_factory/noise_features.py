@@ -45,15 +45,29 @@ def energy_score(pcm: np.ndarray) -> float:
     return float(p10 - p90)
 
 
+class PackedLogMel:
+    """One serial replay owns the scratch arrays. Every returned feature matrix is independent."""
+
+    def __init__(self):
+        self._packed = np.zeros((FRAMES, 512), dtype=np.float32)
+        self._power = np.empty((FRAMES, 257), dtype=np.float32)
+
+    def __call__(self, pcm: np.ndarray) -> np.ndarray:
+        if pcm.shape != (SAMPLES,) or not np.isfinite(pcm).all():
+            raise ValueError("Expected one finite two-second waveform")
+        window, mel = _frontend()
+        frames = np.lib.stride_tricks.sliding_window_view(pcm.astype(np.float32, copy=False), 400)[::160]
+        # Overwrite all windowed samples. The remaining 112 columns stay zero.
+        np.multiply(frames, window, out=self._packed[:, :400])
+        spectrum = np.fft.rfft(self._packed)
+        np.square(spectrum.real, out=spectrum.real)
+        np.square(spectrum.imag, out=spectrum.imag)
+        # Cast only after addition, including on NumPy versions with complex128 FFTs.
+        np.add(spectrum.real, spectrum.imag, out=self._power)
+        db = 10 * np.log10(np.maximum(self._power @ mel, 1e-10))
+        return np.ascontiguousarray(((db - db.mean()) / 20).T, dtype=np.float32)
+
+
 def packed_features(pcm: np.ndarray) -> np.ndarray:
-    """Keep the reference transform, explicitly pack padded frames for the FFT."""
-    if pcm.shape != (SAMPLES,) or not np.isfinite(pcm).all():
-        raise ValueError("Expected one finite two-second waveform")
-    window, mel = _frontend()
-    frames = np.lib.stride_tricks.sliding_window_view(pcm.astype(np.float32, copy=False), 400)[::160]
-    packed = np.zeros((FRAMES, 512), dtype=np.float32)
-    np.multiply(frames, window, out=packed[:, :400])
-    spectrum = np.fft.rfft(packed)
-    power = (spectrum.real ** 2 + spectrum.imag ** 2).astype(np.float32)
-    db = 10 * np.log10(np.maximum(power @ mel, 1e-10))
-    return np.ascontiguousarray(((db - db.mean()) / 20).T, dtype=np.float32)
+    """Stateless single-window entry point for the standalone frontend benchmark."""
+    return PackedLogMel()(pcm)
