@@ -9,11 +9,25 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
-from scripts.project_follow_up_service import SelectorServer
+from scripts.project_follow_up_service import SelectorServer, load_selector_config
 from services.api.follow_up import LocalModelFollowUp, SELECTOR_ENGINE
 from services.api.follow_up_v2 import POLICY, PersonalEvidenceFollowUp
 from services.api.main import create_app
 from services.api.settings import Settings
+
+
+class SelectorConfigTests(unittest.TestCase):
+    def test_missing_settings_are_not_replaced_by_embedded_defaults(self):
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            with self.assertRaises(ValueError):
+                load_selector_config()
+
+    def test_bad_local_configuration_is_not_echoed(self):
+        for raw in ("{", "[]", '{"system":"","examples":[]}', '{"system":"aaa","examples":[["bbb","C"]]}'):
+            with self.subTest(length=len(raw)), patch.object(Path, "read_text", return_value=raw):
+                with self.assertRaises(ValueError) as err:
+                    load_selector_config()
+                self.assertNotIn(raw, str(err.exception))
 
 
 class ProjectFollowUpTransportTests(unittest.TestCase):

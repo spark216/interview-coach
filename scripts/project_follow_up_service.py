@@ -13,17 +13,6 @@ from urllib.parse import urlsplit
 
 
 ENGINE = "qwen-project-selector-v1"
-SYSTEM = (
-    "判断考生是否描述了自己亲自做过的具体技术改动或验证。"
-    "A=有个人具体行动，可以追问技术细节。B=没有个人具体行动，应先问他具体做了什么。"
-    "只说技术栈、团队成果、参与或态度选 B。只回答 A 或 B。"
-)
-EXAMPLES = (
-    ("我写了文件哈希校验，并用损坏文件观察告警。", "A"),
-    ("我做过一点模型相关工作，和同学一起完成。", "B"),
-    ("我把排序改成稳定排序，回放得分相同的用例。", "A"),
-    ("记不清细节了，最后效果应该提升了不少。", "B"),
-)
 
 
 def capacities() -> dict[int, tuple[int, int]]:
@@ -63,8 +52,27 @@ def require_headroom(gpu: int) -> int:
     return free
 
 
+def load_selector_config() -> tuple[str, list[list[str]]]:
+    """Load local classifier settings before reserving a GPU."""
+    path = Path(__file__).resolve().parents[1] / ".local" / "prompts" / "selector.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("Missing or invalid local selector configuration") from None
+    if not isinstance(config, dict) or set(config) != {"system", "examples"}:
+        raise ValueError("Invalid selector configuration")
+    system, examples = config["system"], config["examples"]
+    if not isinstance(system, str) or not system.strip() or not isinstance(examples, list):
+        raise ValueError("Invalid selector configuration")
+    if not all(isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+               and pair[0].strip() and pair[1] in ("A", "B") for pair in examples):
+        raise ValueError("Invalid selector examples")
+    return system, examples
+
+
 class Selector:
-    def __init__(self, model_dir: Path, gpu: int):
+    def __init__(self, model_dir: Path, gpu: int, config: tuple[str, list[list[str]]]):
+        self.system, self.examples = config
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu)
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -87,8 +95,8 @@ class Selector:
         require_headroom(gpu)
 
     def choose(self, text: str) -> str:
-        turns = [{"role": "system", "content": SYSTEM}]
-        for example, label in EXAMPLES:
+        turns = [{"role": "system", "content": self.system}]
+        for example, label in self.examples:
             turns.extend(({"role": "user", "content": example}, {"role": "assistant", "content": label}))
         turns.append({"role": "user", "content": text})
         prompt = self.tokenizer.apply_chat_template(turns, tokenize=False, add_generation_prompt=True)
@@ -204,9 +212,13 @@ def main() -> None:
     token = os.environ.get("RETEST_LLM_TOKEN", "")
     if not token or not (args.model_dir / "model.safetensors").is_file() or not 1 <= args.duration <= 300:
         parser.error("Set a token, pass a verified model snapshot and use a duration of 1 to 300 seconds.")
+    try:
+        config = load_selector_config()
+    except ValueError as exc:
+        parser.error(str(exc))
     gpu = select_gpu()
     started = monotonic()
-    selector = Selector(args.model_dir, gpu)
+    selector = Selector(args.model_dir, gpu, config)
     with SelectorServer(args.port, selector, token) as server:
         print(json.dumps({"event": "ready", "engine": ENGINE, "gpu": gpu,
                           "load_ms": round((monotonic() - started) * 1000)}), flush=True)

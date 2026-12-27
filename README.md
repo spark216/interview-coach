@@ -16,6 +16,7 @@
 
 | 日期 | 改动 | 验证结果 |
 | --- | --- | --- |
+| 2026-12-27 | [逐题决定是否追问，结束后统一复盘](docs/quick-start.md#turn-review) | 6 组离线测试覆盖换题、证据核验、重复提交和会话隔离。模型配置由本机提供 |
 | 2026-12-27 | [同一段录音切换 SenseVoice 与 Whisper](docs/quick-start.md#dual) | [945 条公开普通话录音](#mandarin)上，SenseVoice CPU 字错率 8.11%，Whisper GPU 19.65%，Whisper CPU 19.83% |
 | 2026-12-27 | [重排练习、录音、续答和复盘流程](docs/quick-start.md#练习和复盘) | [浏览器回归](apps/web/tests/browser/navigation.cjs)覆盖 320、390、768、1024 和 1440 像素宽度，检查未保存提醒、原题重练和记录分页 |
 | 2026-12-27 | [让等待超时的转写释放队列名额](docs/37-asr-serving.md#queue-expiry) | 单等待位压力测试中，过期片段进入模型 6 次 → 0 次，后续有效请求成功 0/6 → 6/6 |

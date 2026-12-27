@@ -30,6 +30,20 @@ npm.cmd --prefix apps/web run dev:agent-fixture
 
 <a id="local-asr"></a>
 
+<a id="turn-review"></a>
+
+### 逐题审核与换题
+
+[TurnReviews](../services/api/turn_review.py) 是独立的会话组件。每场建立一个实例，提交时按题号调用 `record()`。返回 `True` 表示换题，返回 `False` 表示允许后续流程选择是否追问。主动跳过、审核失败、结论不确定和检测到错误都会停止追问。仅在全部题目处理完后调用 `report()`。纠错引用必须同时出现在原回答和脱敏回答中。
+
+组件本身不联网。调用方负责脱敏和接入审核服务。公开演示继续使用合成数据，可运行下列命令单独验证换题与复盘逻辑。
+
+```powershell
+python -m unittest discover -s tests -p test_turn_review.py
+```
+
+可选的 GPU 项目追问服务启动时从工作区的 `.local/prompts/selector.json` 读取本机配置。配置包含非空字符串 `system` 和数组 `examples`。每组示例包含一段文本及其分类标签 A 或 B。缺少配置时该服务停止启动，常规演示和上述测试仍可运行。本地配置目录不参与源码导出。
+
 ## 在本机识别真实录音
 
 使用 [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 和预先下载到本机的多语种 CTranslate2 模型。实验使用 [Whisper base 快照](https://huggingface.co/Systran/faster-whisper-base/tree/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66)。模型目录至少包含 `model.bin`、`config.json`、`tokenizer.json` 和 `vocabulary.txt` 或 `vocabulary.json`。下列命令假定快照放在 `models/whisper-base`。
