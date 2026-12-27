@@ -324,7 +324,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "language_policy": payload.language_policy, "agent_status": agent_status,
                 "context_effective_hash": effective_context_hash(wire)}
 
-    async def run_asr_draft(file: UploadFile, *, segmented: bool = False, segment_id: str | None = None, context_id: str | None = None):
+    async def run_asr_draft(file: UploadFile, *, segmented: bool = False, segment_id: str | None = None,
+                            context_id: str | None = None, engine: str | None = None):
+        adapter = models.draft_adapter(engine, with_context=context_id is not None, retry_id=segment_id)
         context = get_context(context_id)
         upload_root = settings.runtime_dir / "uploads"
         upload_root.mkdir(parents=True, exist_ok=True)
@@ -335,20 +337,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             async with asr_slots:
                 kwargs = {"context": context} if context is not None else {}
                 if segment_id is not None:
-                    result = await run_in_threadpool(models.asr.retry_segment, audio_path, uuid.uuid4().hex, segment_id, **kwargs)
+                    result = await run_in_threadpool(adapter.retry_segment, audio_path, uuid.uuid4().hex, segment_id, **kwargs)
                 else:
-                    result = await run_in_threadpool(models.asr.transcribe, audio_path, uuid.uuid4().hex, segmented=segmented, **kwargs)
+                    result = await run_in_threadpool(adapter.transcribe, audio_path, uuid.uuid4().hex, segmented=segmented, **kwargs)
+                if models.sensevoice:
+                    result["engine"] = "sensevoice" if adapter is models.sensevoice else "whisper"
                 if context_id is not None:
                     result["context_id"] = context_id
                 return result
 
     @app.post("/api/asr/draft")
-    async def asr_draft(file: UploadFile = File(...), segmented: bool = False, context_id: str | None = Form(None)):
-        return await run_asr_draft(file, segmented=segmented, context_id=context_id)
+    async def asr_draft(file: UploadFile = File(...), segmented: bool = False, context_id: str | None = Form(None),
+                        engine: Literal["whisper", "sensevoice"] | None = Form(None)):
+        return await run_asr_draft(file, segmented=segmented, context_id=context_id, engine=engine)
 
     @app.post("/api/asr/draft/segments/{segment_id}/retry")
-    async def retry_draft_segment(segment_id: str, file: UploadFile = File(...), context_id: str | None = Form(None)):
-        return await run_asr_draft(file, segment_id=segment_id, context_id=context_id)
+    async def retry_draft_segment(segment_id: str, file: UploadFile = File(...), context_id: str | None = Form(None),
+                                  engine: Literal["whisper", "sensevoice"] | None = Form(None)):
+        return await run_asr_draft(file, segment_id=segment_id, context_id=context_id, engine=engine)
 
     @app.post("/api/models/asr/transcribe")
     def invoke_asr(payload: ASRInvokeInput):

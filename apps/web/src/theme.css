@@ -85,6 +85,16 @@
 .asr-draft-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: -12px; font-size: 13px; }
 .asr-draft-panel > * { flex: 1 1 100%; }
 .asr-draft-panel .asr-draft-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; flex: 0 0 auto; order: 1; }
+.asr-draft-panel .asr-draft-heading.has-choice { flex: 1 1 100%; order: -1; justify-content: space-between; }
+.recognizer-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); max-width: 100%; }
+.recognizer-choice select { padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 9px; color: var(--ink); background: white; min-height: 36px; font-size: 13px; max-width: 100%; cursor: pointer; }
+.asr-compare { color: var(--primary-strong); }
+.asr-compare blockquote { color: var(--ink); margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line); }
+.asr-compare, .asr-draft-preview blockquote { overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .recognizer-choice { display: grid; flex: 1 1 100%; grid-template-columns: minmax(0, 1fr); }
+  .asr-draft-heading.has-choice button { width: 100%; justify-content: center; }
+}
 .asr-draft-heading .button, .asr-draft-actions .button { padding: 7px 12px; font-size: 13px; min-height: 36px; }
 .resume-context-panel { color: var(--muted); flex: 1 1 auto; order: 0; }
 .resume-context-panel summary { padding: 5px 0; width: fit-content; }

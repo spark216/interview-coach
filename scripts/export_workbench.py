@@ -31,6 +31,8 @@ FILES = (
     "scripts/asr_api_demo.py",
     "scripts/asr_fixture_service.py",
     "scripts/asr_whisper_service.py",
+    "scripts/asr_sensevoice_service.py",
+    "scripts/asr_fleurs_eval.py",
     "scripts/asr_whisper_eval.py",
     "scripts/asr_compare_runs.py",
     "scripts/asr_service_bench.py",
@@ -42,6 +44,7 @@ FILES = (
     "scripts/synthetic_context_config.py",
     "scripts/make_asr_stress_speech.ps1",
     "services/api/requirements.asr.txt",
+    "services/api/requirements.sensevoice.txt",
     "services/api/requirements.noise.txt",
     "scripts/project_follow_up_service.py",
     "scripts/question_audio_service.py",
@@ -83,6 +86,8 @@ def main() -> None:
     with ZipFile(args.output, mode="x", compression=ZIP_DEFLATED) as archive:
         guide = quick_start.read_text(encoding="utf-8")
         archive.writestr("README.md", guide.replace("](../services/", "](services/")
+                         .replace("](../scripts/", "](scripts/")
+                         .replace("](../src/", "](src/")
                          .replace("](35-local-whisper.md", "](docs/35-local-whisper.md")
                          .replace("](36-asr-performance.md", "](docs/36-asr-performance.md")
                          .replace("](37-asr-serving.md", "](docs/37-asr-serving.md")

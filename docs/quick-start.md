@@ -22,7 +22,7 @@ npm.cmd --prefix apps/web run dev:agent-fixture
 
 1. 在「练习台」点击「开始练习」直接进入三题模拟，或从「专项练习」按题干查找单题。按 Ctrl + K 或 ⌘ + K 可以搜索主题、题目和功能。移动端从底栏进入题库、模拟和记录，语音评测、噪声检测和模型状态在「工具」中。
 2. 在「回答内容」直接打字，或者点击「开始录音」，停止后回听并选择「生成转写」。合成模式使用固定草稿。本机识别模式返回模型输出。采用草稿前可以检查文本，已有回答会先要求确认覆盖。
-3. 需要识别技术词时，展开「简历术语」，输入「用 LangGraph 编排流程，通过 FAISS 做向量检索」，勾选「提取并使用简历术语」。逐项确认相关词。合成转写服务只支持预览，关闭增强后可继续使用固定草稿。
+3. 需要识别技术词时，双模型模式先选 Whisper，再展开「简历术语」，输入「用 LangGraph 编排流程，通过 FAISS 做向量检索」，勾选「提取并使用简历术语」。逐项确认相关词。合成转写服务只支持预览，关闭增强后可继续使用固定草稿。
 4. 选择自评分数后保存。单题和模拟的记录在「练习记录」里，展开后可以回听、查看提纲、重练。自评 0 或 1 分的回答进入「待复习」，点击「完成复习」后可撤销。重练会生成新记录，不会改动原回答。
 5. 从「模拟面试」开始八题标准模拟。保存每道题后可以退出，回到「练习台」继续最近一场，也可以在「模拟记录」选择其他未完成的场次。未保存的回答不会自动提交。
 
@@ -57,6 +57,48 @@ GPU 服务默认在单次请求中复用相同的声学特征、语言判定和�
 
 转写时可在「模型状态」刷新队列占用。单模型按顺序处理音频，默认允许 1 条运行、最多 3 条等待。队列满时先保留现有草稿，等空闲后再补转。排队时间与模型处理时间分别统计。[本机服务压测](37-asr-serving.md)提供了同时比较两种服务方式的步骤。
 
+<a id="dual"></a>
+
+### 同一段录音切换识别模型
+
+先准备上面的 Whisper 快照。另从 [sherpa-onnx 的 SenseVoice 模型页](https://k2-fsa.github.io/sherpa/onnx/sense-voice/pretrained.html)取得 2024 年 7 月 17 日多语种 INT8 导出，将 `model.int8.onnx` 和 `tokens.txt` 放在同一目录。服务启动时对照[这两个文件的 SHA-256](../src/interview_data_factory/local_sensevoice.py)，不会自动下载模型。
+
+```powershell
+& $env:INTERVIEW_PYTHON -m pip install -r services/api/requirements.sensevoice.txt
+$env:RETEST_CONTENT_PROFILE = 'demo'
+$env:RETEST_WHISPER_MODEL_DIR = (Resolve-Path models/whisper-base).Path
+$env:RETEST_SENSEVOICE_MODEL_DIR = (Resolve-Path models/sensevoice-small).Path
+npm.cmd --prefix apps/web run dev:dual
+```
+
+| 启动方式 | 默认选择 | 可切换到 |
+| --- | --- | --- |
+| `dev:dual` | SenseVoice Small，CPU INT8 | Whisper，GPU FP16 |
+| `dev:dual-cpu` | SenseVoice Small，CPU INT8 | Whisper，CPU INT8 |
+
+1. 打开专项练习或模拟面试。录音后点「生成转写」，草稿上方显示实际运行的模型与设备。
+2. 切换「识别模型」，点「用所选模型重转」。展开「对比」可查看同一段录音的上一份草稿。编辑框中的人工修订会保留。切换选择会在当前标签页的这次访问中沿用，刷新后重新选中 SenseVoice。
+3. 使用简历术语时选择 Whisper。SenseVoice 使用自动语言检测和数字等文本格式转换，不接收提示词。长答的每个补转片段必须和原稿使用同一模型。服务未就绪时可以手动选择另一款模型重新转写。
+4. 在「模型状态」分别查看两个服务的版本、排队与推理耗时。在「语音评测」查看的是固定的 Whisper 合成语音报告，练习录音不会自动变成评测样本。
+
+<a id="fleurs"></a>
+
+### 复测普通话字错率
+
+使用 Google [FLEURS 简体普通话测试集](https://huggingface.co/datasets/google/fleurs/tree/main/data/cmn_hans_cn)的 `test.tsv` 和 [audio 目录](https://huggingface.co/datasets/google/fleurs/tree/main/data/cmn_hans_cn/audio)的 `test.tar.gz`，放在同一个本地目录。保留原压缩文件，按[数据集说明](https://huggingface.co/datasets/google/fleurs)使用。仓库只包含[离线评测代码](../scripts/asr_fleurs_eval.py)。
+
+```powershell
+& $env:INTERVIEW_PYTHON -m pip install opencc-python-reimplemented==0.1.7
+$test = (Resolve-Path .runtime/fleurs-cmn).Path
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_fleurs_eval.py $test --engine sensevoice --model-dir $env:RETEST_SENSEVOICE_MODEL_DIR
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_fleurs_eval.py $test --engine whisper-cpu --model-dir $env:RETEST_WHISPER_MODEL_DIR
+& $env:INTERVIEW_PYTHON -X utf8 -B scripts/asr_fleurs_eval.py $test --engine whisper-cuda --model-dir $env:RETEST_WHISPER_MODEL_DIR
+```
+
+脚本校验文件指纹、文件名和采样数，读取 TSV 第四列作为参考。每条录音转为 16 kHz 单声道 PCM16，再按工作台规则切分，与页面共用语音检测和解码代码。三个配置均自动判断语言，不启用术语或参考文本提示。Whisper base 使用 beam 5，CPU 版使用 4 个线程。SenseVoice 使用 3 个线程，开启 ITN。
+
+参考和识别结果都采用 NFKC 规范化、OpenCC 繁转简和大小写折叠，保留字母和数字，不展开数词。按每条录音计算字符编辑距离，总编辑次数除以总参考字符数得到字错率。失败与空结果都保留在分母内。用 `--limit 7` 可先试运行，完整结果要求 `complete` 为真且 `with_failed_parts` 为零。脚本只打印汇总，不导出录音、逐句参考文本或转写。
+
 ### 试一次双语术语对照
 
 1. 在录音区输入不含个人信息的项目描述，启用术语预览，检查别名与建议。
@@ -72,6 +114,7 @@ GPU 服务默认在单次请求中复用相同的声学特征、语言判定和�
 | FastAPI | 8767 | `RETEST_API_PORT` |
 | 合成转写 | 8768 | `RETEST_FIXTURE_PORT` |
 | 本机 Whisper | 8769 | `RETEST_LOCAL_ASR_PORT` |
+| SenseVoice Small | 8770 | `RETEST_SENSEVOICE_PORT` |
 | 外部回环识别接口 | 8766 | `RETEST_ASR_URL` |
 
 `dev:fixture` 用固定草稿和规则追问。`dev` 适合手动录入或接入回环服务。`dev:api` 只启动业务 API。`dev:agent-model` 需要另行配置本机授权的语言模型服务，相关协议见 [模型客户端](../services/api/follow_up_v2.py)。服务端凭据只通过进程环境传入。日常演示无需配置任何模型密钥。
@@ -87,6 +130,6 @@ npm.cmd --prefix apps/web run build
 npm.cmd --prefix apps/web run test:browser
 ```
 
-浏览器回归使用 Microsoft Edge、Playwright、模拟麦克风和独立临时目录。另可在准备好合成音频后，运行[真实模型浏览器检查](35-local-whisper.md#reproduce)。测试结果写入 `.runtime/browser-tests`。
+浏览器回归使用 Microsoft Edge、Playwright、模拟麦克风和独立临时目录。另可在准备好合成音频后，运行[真实模型浏览器检查](35-local-whisper.md#reproduce)。测试结果写入 `.runtime/browser-tests`。按该文准备好 `LINGXI_SYNTHETIC_DIR` 后运行 `npm.cmd --prefix apps/web run test:browser:local-asr -- --cuda --sensevoice` 检查双模型切换、相同音频、术语隔离和人工修订保留。去掉 `--cuda` 可在 CPU 运行。
 
 若出现端口占用，先检查是否有上次启动的进程。录音无声时检查浏览器麦克风权限。转码失败时检查 FFmpeg 是否可用，必要时将 `FFMPEG` 设为可执行文件路径。若转写固定返回同一句，请确认是否仍处于合成模式。

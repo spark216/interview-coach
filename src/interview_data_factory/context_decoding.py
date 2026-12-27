@@ -43,7 +43,7 @@ class ContextASREngine:
     def __init__(self, runtime_dir: Path, decoder: ContextDecoder, *,
                  mode: str, speech_gate: Callable[[Path], bool] | None = None,
                  normalize: Callable[[str], str] | None = None):
-        if mode not in {'whisper_prompt', 'seaco_hotwords'}:
+        if mode not in {'whisper_prompt', 'seaco_hotwords', 'plain'}:
             raise ValueError('Choose a supported model-specific context projection')
         self.root, self.decoder, self.mode = runtime_dir.resolve(), decoder, mode
         self.speech_gate = speech_gate
@@ -69,6 +69,8 @@ class ContextASREngine:
         if end_ms is not None and (isinstance(end_ms, bool) or not isinstance(end_ms, int)
                 or end_ms <= start_ms or abs(end_ms - actual_end) > 100):
             raise ValueError('End timestamp disagrees with audio')
+        if self.mode == 'plain' and context is not None:
+            raise ValueError('This recognizer does not support terminology prompts')
         wire = validate_wire_context(context) if context is not None else None
         language = None if wire is None or wire['language_policy'] == 'auto' else wire['language_policy']
         result = {'segment_id': segment_id, 'request_id': request_id or uuid4().hex,

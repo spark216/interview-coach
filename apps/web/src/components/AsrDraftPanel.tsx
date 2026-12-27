@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, draftGap, mergeDraftSegment } from '../lib/api';
 import { formatDuration } from '../lib/format';
+import { useApi } from '../hooks/useApi';
+import { chooseEngine, preferredEngine, recognizerLabel } from '../lib/recognizer';
 import { readAsrDraft, rememberAsrDraft, type SavedAsrDraft } from '../lib/pendingAudio';
-import type { AsrDraftResult, AsrDraftSegment, RecordingResult } from '../types';
+import type { AsrDraftResult, AsrDraftSegment, AsrEngine, RecordingResult } from '../types';
 import { Icon } from './Icons';
 import { Badge } from './UI';
 import { ResumeContextPanel, type ContextSelection } from './ResumeContextPanel';
@@ -50,6 +52,13 @@ export function AsrDraftPanel({
 }: AsrDraftPanelProps) {
   const [phase, setPhase] = useState<DraftPhase>(restoredDraft ? (restoredDraft.status === 'silence' ? 'silence' : 'ready') : 'idle');
   const [draft, setDraft] = useState<AsrDraftResult | null>(restoredDraft);
+  const [comparison, setComparison] = useState<AsrDraftResult | null>(null);
+  const models = useApi(() => api.models());
+  const sense = models.data?.find(model => model.id === 'asr_sensevoice');
+  const whisper = models.data?.find(model => model.id === 'asr');
+  const [selection, setSelection] = useState<AsrEngine>(() => restoredDraft?.engine ?? preferredEngine());
+  const engine = sense ? selection : undefined;
+  const plain = engine === 'sensevoice';
   const [recoverable, setRecoverable] = useState<SavedAsrDraft | null>(null);
   const [persistence, setPersistence] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle');
   const [error, setError] = useState('');
@@ -95,7 +104,7 @@ export function AsrDraftPanel({
   }, [draft, recording, scope, transcript]);
 
   const generate = async () => {
-    if (!recording || disabled || inFlightRef.current || !context.ready) return;
+    if (!recording || disabled || inFlightRef.current || models.loading || models.error || (!plain && !context.ready)) return;
     if (recording.durationMs > MAX_DRAFT_DURATION_MS) {
       setPhase('error');
       setError('单次转写最多支持 120 秒。可缩短后重录，或保留录音并手动填写。');
@@ -107,7 +116,6 @@ export function AsrDraftPanel({
     controllerRef.current = controller;
     inFlightRef.current = true;
     setPhase('loading');
-    setDraft(null);
     setError('');
     setApplied(false);
     setRetryError(null);
@@ -117,8 +125,10 @@ export function AsrDraftPanel({
       && recordingRef.current?.blob === requestedBlob;
 
     try {
-      const result = await api.asrDraft(requestedBlob, controller.signal, recording.durationMs > SEGMENT_THRESHOLD_MS, context.contextId);
+      const result = await api.asrDraft(requestedBlob, controller.signal, recording.durationMs > SEGMENT_THRESHOLD_MS,
+        plain ? undefined : context.contextId, engine);
       if (!isCurrent()) return;
+      if (draft?.engine && draft.engine !== result.engine && draft.text && result.text) setComparison(draft);
       if (result.status === 'silence') {
         setDraft(result);
         setPhase('silence');
@@ -169,7 +179,8 @@ export function AsrDraftPanel({
     setRetryingId(part.id);
     setRetryError(null);
     try {
-      const recovered = await api.retryAsrSegment(blob, part.id, controller.signal, retryContextId);
+      const recovered = await api.retryAsrSegment(blob, part.id, controller.signal, retryContextId,
+        draft.engine, draft.engineVersion);
       if (!isCurrent()) return;
       const result = { ...mergeDraftSegment(draft, recovered), contextId: retryContextId };
       setDraft(result);
@@ -200,16 +211,35 @@ export function AsrDraftPanel({
 
   const fixture = import.meta.env.LINGXI_PUBLIC_FIXTURE === '1';
   const tooLong = (recording?.durationMs ?? 0) > MAX_DRAFT_DURATION_MS;
+  const busy = disabled || phase === 'loading' || Boolean(retryingId);
+  const changed = engine && draft?.engine && draft.engine !== engine;
+  const switchModel = (value: string) => {
+    if (busy || (value !== 'whisper' && value !== 'sensevoice')) return;
+    chooseEngine(value);
+    setSelection(value);
+    setContext({ enabled: false, ready: value === 'sensevoice' });
+    setError('');
+    if (phase === 'error') setPhase(draft?.text ? 'ready' : 'idle');
+  };
 
   return (
     <section className="asr-draft-panel" aria-live="polite">
-      {recording && <div className="asr-draft-heading">
-        {fixture && <Badge tone="indigo">演示模式 · 固定草稿</Badge>}
-        <button type="button" className="button button-secondary" onClick={() => void generate()} disabled={!recording || disabled || tooLong || !context.ready || phase === 'loading' || Boolean(retryingId)}>
-          <Icon name={phase === 'error' ? 'refresh' : 'wave'} size={17} />{phase === 'loading' ? '正在生成…' : phase === 'error' ? '重试生成' : '生成转写'}
-        </button>
+      {(recording || sense || models.error) && <div className={sense ? 'asr-draft-heading has-choice' : 'asr-draft-heading'}>
+        {models.error ? <button type="button" className="text-button" onClick={models.reload}>重新获取识别模型</button>
+          : sense ? <label className="recognizer-choice">识别模型
+            <select aria-label="识别模型" disabled={busy} value={selection} onChange={event => switchModel(event.target.value)}>
+              <option value="sensevoice">{recognizerLabel(sense.version) || 'SenseVoice Small · 未就绪'}</option>
+              <option value="whisper">{recognizerLabel(whisper?.version) || 'Whisper · 未就绪'} · 术语增强</option>
+            </select>
+          </label> : fixture ? <Badge tone="indigo">演示模式 · 固定草稿</Badge> :
+          recognizerLabel(whisper?.version) && <Badge>{recognizerLabel(whisper?.version)}</Badge>}
+        {recording && <button type="button" className="button button-secondary" onClick={() => void generate()}
+          disabled={busy || tooLong || models.loading || Boolean(models.error) || (!plain && !context.ready)}>
+          <Icon name={phase === 'error' ? 'refresh' : 'wave'} size={17} />
+          {phase === 'loading' ? '正在生成…' : phase === 'error' ? '重试生成' : changed ? '用所选模型重转' : '生成转写'}
+        </button>}
       </div>}
-      <ResumeContextPanel questionText={questionText} disabled={disabled || phase === 'loading' || Boolean(retryingId)} onChange={setContext} />
+      {!models.loading && !plain && <ResumeContextPanel questionText={questionText} disabled={busy} onChange={setContext} />}
       {recoverable && !recording && (
         <button type="button" className="button button-secondary asr-draft-recover" disabled={disabled}
           onClick={() => onRestore(recoverable)}>恢复上次长答草稿</button>
@@ -218,7 +248,7 @@ export function AsrDraftPanel({
       {phase === 'loading' && <p className="asr-draft-hint"><span className="loading-dot" />正在本机转写…</p>}
       {phase === 'silence' && <div className="asr-draft-warning"><Icon name="alert" size={17} />未检测到有效语音。请回听录音，必要时重录或手动填写。</div>}
       {phase === 'error' && <div className="inline-error" role="alert"><Icon name="alert" size={17} /><p>{error}</p></div>}
-      {draft && (phase === 'ready' || draft.segments.length > 0) && (
+      {draft && phase !== 'loading' && (phase === 'ready' || (phase === 'error' && canApply) || draft.segments.length > 0) && (
         <div className="asr-draft-preview">
           {draft.segments.length > 0 && persistence === 'saved' && <p className="asr-draft-storage">已在本浏览器暂存七天，刷新后可恢复。</p>}
           {draft.segments.length > 0 && persistence === 'failed' && <p className="asr-draft-warning">浏览器未能暂存。可以留在当前页面继续修订并保存。</p>}
@@ -257,6 +287,7 @@ export function AsrDraftPanel({
                 <Badge tone={draft.status === 'partial' ? 'amber' : 'teal'}>
                   {draft.status === 'partial' ? '部分识别' : '转写草稿'}
                 </Badge>
+                {recognizerLabel(draft.engineVersion) && <Badge tone="indigo">{recognizerLabel(draft.engineVersion)}</Badge>}
                 {draft.languageGuess && draft.languageGuess !== 'unknown' && <Badge>
                   {draft.languageGuess === 'zh' ? '中文' : draft.languageGuess === 'en' ? '英语' : draft.languageGuess}
                 </Badge>}
@@ -268,8 +299,12 @@ export function AsrDraftPanel({
                 }</Badge>}
               </div>
               <blockquote>{draft.text}</blockquote>
+              {comparison && comparison.engine !== draft.engine && <details className="asr-compare">
+                <summary>对比 {recognizerLabel(comparison.engineVersion)} 草稿</summary>
+                <blockquote>{comparison.text}</blockquote>
+              </details>}
               <div className="asr-draft-actions">
-                <button type="button" className="button button-primary" onClick={apply} disabled={disabled || (applied && transcript === draft.text)}>
+                <button type="button" className="button button-primary" onClick={apply} disabled={busy || (applied && transcript === draft.text)}>
                   <Icon name="check" size={17} />{applied && transcript === draft.text ? '已应用草稿' : '使用草稿并修订'}
                 </button>
               </div>

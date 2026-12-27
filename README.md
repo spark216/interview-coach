@@ -2,7 +2,7 @@
 
 [![Workbench](https://github.com/spark216/interview-coach/actions/workflows/workbench.yml/badge.svg)](https://github.com/spark216/interview-coach/actions/workflows/workbench.yml)
 
-把一段中英文面试回答变成可以回听、修订和复盘的记录。录音留在本机，语音识别只生成草稿。追问引用已经确认的回答，识别中断时可以单独补转失败的片段。
+录制中英文面试回答，回听并修订识别草稿。双模型模式默认使用 SenseVoice Small，也可以用 Whisper 重转同一段录音，对照两个结果。录音留在本机，追问只引用已经确认的回答。
 
 **[98 秒产品演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [85 秒语音推理实录](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-inference-captioned.mp4) · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [噪声模型](docs/38-noise-lab.md) · [工程取舍](docs/34-context-asr-portfolio.md)
 
@@ -16,13 +16,30 @@
 
 | 日期 | 改动 | 验证结果 |
 | --- | --- | --- |
+| 2026-12-27 | [同一段录音切换 SenseVoice 与 Whisper](docs/quick-start.md#dual) | [945 条公开普通话录音](#mandarin)上，SenseVoice CPU 字错率 8.11%，Whisper GPU 19.65%，Whisper CPU 19.83% |
 | 2026-12-27 | [重排练习、录音、续答和复盘流程](docs/quick-start.md#练习和复盘) | [浏览器回归](apps/web/tests/browser/navigation.cjs)覆盖 320、390、768、1024 和 1440 像素宽度，检查未保存提醒、原题重练和记录分页 |
 | 2026-12-27 | [让等待超时的转写释放队列名额](docs/37-asr-serving.md#queue-expiry) | 单等待位压力测试中，过期片段进入模型 6 次 → 0 次，后续有效请求成功 0/6 → 6/6 |
 | 2026-12-26 | [按语音分批复测 ONNX 噪声模型](docs/38-noise-lab.md#replay-memory) | 进程峰值内存中位数从 237.9 降至 80.8 MiB，2,064 对模型分数逐项相同 |
 | 2026-12-24 | [为 Whisper 配置 CPU 线程数](docs/37-asr-serving.md#cpu-threads) | 4 线程调至 6 线程后，38 次转写总耗时减少 6.84% |
 | 2026-12-23 | [在双遍解码间复用声学计算](docs/36-asr-performance.md) | GPU 上 78 次请求总耗时减少 9.01%，采样显存峰值增加约 32 MiB |
 
-## 一个问题贯穿整个项目
+<a id="mandarin"></a>
+
+## 普通话识别对照
+
+在 Google [FLEURS 普通话测试集](https://huggingface.co/datasets/google/fleurs/tree/main/data/cmn_hans_cn)上，固定 945 条录音、349 个不同句子和 35,655 个参考字符。每个模型独立接收相同的语音片段，自动识别语言，关闭术语提示。
+
+| 识别配置 | 字符编辑次数 | 字错率 CER ↓ | 归一化后整条正确 |
+| --- | ---: | ---: | ---: |
+| SenseVoice Small · CPU INT8 | 2,893 | **8.11%** | 340/945 |
+| Whisper base · GPU FP16 | 7,005 | 19.65% | 50/945 |
+| Whisper base · CPU INT8 | 7,071 | 19.83% | 50/945 |
+
+按未舍入的编辑次数计算，两种 Whisper 配置相差 0.19 个百分点。SenseVoice 比 Whisper GPU 版低 11.53 个百分点，因此双模型入口默认选用 SenseVoice。需要简历术语对照时可以在录音下方切换到 Whisper。选择「用所选模型重转」后可以展开上一份草稿。
+
+这组结果针对普通话朗读。即兴面试、远场噪声和中英混读需要另行评测。CER 按字符计，和下方合成语音的混合词元错误率分开报告。[数据与复测步骤](docs/quick-start.md#fleurs) · [评测脚本](scripts/asr_fleurs_eval.py)
+
+## 简历术语如何参与识别
 
 如果面试者说的是一个人名，而简历里有读音相近的缩写，识别器该选哪个？
 
@@ -81,6 +98,8 @@ npm.cmd --prefix apps/web run dev:agent-fixture
 | `npm.cmd --prefix apps/web run dev:agent-fixture` | 合成题目、固定草稿、模拟证据追问和测试音 |
 | `npm.cmd --prefix apps/web run dev:local-asr` | 本机 CPU INT8，支持简历术语对照 |
 | `npm.cmd --prefix apps/web run dev:gpu-asr` | 本机 NVIDIA CUDA FP16，支持简历术语对照 |
+| `npm.cmd --prefix apps/web run dev:dual` | [SenseVoice Small CPU INT8 和 Whisper GPU FP16](docs/quick-start.md#dual)，同一段录音可换模型重转 |
+| `npm.cmd --prefix apps/web run dev:dual-cpu` | 两款识别模型均使用 CPU INT8 |
 | `npm.cmd --prefix apps/web run dev` | 接入已授权的回环 ASR 服务，或使用文字练习 |
 
 ## 系统与代码
@@ -90,9 +109,11 @@ flowchart LR
     A[React · MediaRecorder] --> B[同源代理]
     B --> C[FastAPI]
     C --> D[FFmpeg · 分段]
+    D --> K[SenseVoice Small · VAD]
+    K --> G[人工修订与确认]
     D --> E[本地 Whisper · VAD]
     E --> F[术语对照与候选选择]
-    F --> G[人工修订与确认]
+    F --> G
     G --> H[SQLite · 作答与会话]
     H --> I[证据追问和逐题复盘]
     A --> J[IndexedDB · 待补传录音]
@@ -104,7 +125,8 @@ flowchart LR
 | [录音和恢复](apps/web/src/components/AsrDraftPanel.tsx) | 最长 120 秒，按停顿分为最多 30 秒的片段。重录丢弃过期请求，失败可补转。 |
 | [状态一致性](services/api/repository.py) | 先保存确认稿，再按作答 ID 关联原音。SQLite 事务和版本校验防止重复推进，浏览器暂存待传副本七天。 |
 | [上下文编译](src/interview_data_factory/asr_context.py) | 按显式确认、当前题目、项目描述排序。分开校验原文证据、请求内容和有效解码输入，支持缓存到期后的补转。 |
-| [本地识别](src/interview_data_factory/local_whisper.py) | CTranslate2 推理，校验离线快照和提示词预算。双遍识别可在单请求内复用完全相同的声学特征、语言判定和编码结果。增强失败时保留普通稿。 |
+| [SenseVoice Small](src/interview_data_factory/local_sensevoice.py) | 启动时检查模型和词表指纹。每段语音创建独立识别流，与 Whisper 共用格式校验、静音检测和排队机制。 |
+| [Whisper](src/interview_data_factory/local_whisper.py) | CTranslate2 推理，校验离线快照和提示词预算。双遍识别可在单请求内复用完全相同的声学特征、语言判定和编码结果。增强失败时保留普通稿。 |
 | [服务观测](src/interview_data_factory/asr_service.py) | 模型状态页展示设备、精度、队列占用、最近 100 个片段的排队与转写时间、失败数和增强回退数。计时窗口无音频、文字和请求标识。 |
 | [追问和回退](services/api/follow_up_v2.py) | 对照确认稿检查原文引用，处理证据不足、错引、超时。真实语言模型和语音合成服务需另行配置。 |
 | [配对评测](scripts/asr_whisper_eval.py) | 推理和评分分开。检查模型、录音、策略及配置一致性，保留失败样本，拒绝缺失对照。 |
@@ -120,6 +142,6 @@ npm.cmd --prefix apps/web run build
 npm.cmd --prefix apps/web run test:browser
 ```
 
-公开副本的基础测试包括 212 项 Python 回归与 5 项合成 HTTP 检查。安装 NumPy 和 ONNX Runtime 后再覆盖 6 项数值检查。Edge 测试覆盖 21 个原有场景以及噪声实验页的固定结果、条件切换和窄屏展示。另有可选的实际 CPU / GPU [浏览器集成测试](apps/web/tests/browser/local-asr.cjs)，使用合成麦克风输入。运行条件见[快速开始](docs/quick-start.md)。
+工作台回归覆盖录音、分段补转、术语确认、设备与版本校验、练习和复盘。5 个合成接口样例可以独立运行。可选的 [CPU 和 GPU 浏览器集成测试](apps/web/tests/browser/local-asr.cjs)使用合成麦克风输入，验证相同录音重转、原稿对比和人工修订保留。运行条件见[快速开始](docs/quick-start.md)。
 
 仓库提供示例题目、通用演示词表和合成测试生成器。原始录音、采集资料、训练与测试语料、人工标注、逐条预测、模型、个人简历和密钥均留在本地。请仅在回环地址使用开发服务。不要公开运行目录、浏览器存储或包含个人资料的截图。

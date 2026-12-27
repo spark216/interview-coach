@@ -234,7 +234,7 @@ def create_server(
                 return self.respond(500, {"error": "asr_local_io_error"})
             except RuntimeError:
                 return self.respond(503, {"error": "asr_engine_error"})
-            self.respond(503 if result["status"] == "failed" else 200, result,
+            self.respond(503 if result["status"] == "failed" else 200, {**result, "router_version": engine_version},
                          timing=timing if isinstance(self.server, BoundedASRServer) else None)
 
     address = ("127.0.0.1", port)

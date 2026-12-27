@@ -11,6 +11,8 @@
     "dev:agent-model": "node scripts/dev.mjs --agent-model",
     "dev:local-asr": "node scripts/dev.mjs --local-asr",
     "dev:gpu-asr": "node scripts/dev.mjs --gpu-asr",
+    "dev:dual": "node scripts/dev.mjs --gpu-asr --sensevoice",
+    "dev:dual-cpu": "node scripts/dev.mjs --local-asr --sensevoice",
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",
     "test:browser:navigation": "node tests/browser/navigation.cjs",

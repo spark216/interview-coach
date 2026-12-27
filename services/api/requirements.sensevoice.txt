@@ -1,0 +1,4 @@
+# Additional offline recognizer. Both engines use the same VAD.
+-r requirements.asr.txt
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4

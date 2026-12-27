@@ -17,6 +17,7 @@ from urllib.parse import urlencode, urlsplit
 
 from interview_data_factory.asr_dispatch import MAX_QUEUE_TIMEOUT_MS, QUEUE_TIMEOUT_HEADER
 from interview_data_factory.asr_router import inspect_wav
+from interview_data_factory.local_sensevoice import ENGINE_VERSION as SENSEVOICE_VERSION
 from interview_data_factory.common import sha256_file, utc_now
 from interview_data_factory.asr_context_transport import CONTEXT_VERSION, context_wire_hash, effective_context_hash, encode_context_header, validate_wire_context
 
@@ -172,8 +173,18 @@ def _queue_snapshot(raw: Any) -> dict[str, int] | None:
     return snapshot
 
 
+def _version_family(version: Any) -> str | None:
+    # No model paths or arbitrary upstream strings should reach the browser.
+    if version == SENSEVOICE_VERSION:
+        return "sensevoice"
+    if isinstance(version, str) and re.fullmatch(
+            r"faster-whisper-(?:cpu|cuda)-(?:float16|int8_float16|float32|int8)-context-v2", version):
+        return "whisper"
+    return None
+
+
 class LocalHTTPASRAdapter:
-    def __init__(self, base_url: str, runtime_dir: Path, timeout_s: float = 360.0):
+    def __init__(self, base_url: str, runtime_dir: Path, timeout_s: float = 360.0, *, expected: str | None = None):
         parsed = urlsplit(base_url)
         if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"} or parsed.path not in {"", "/"}:
             raise ValueError("ASR adapter requires a loopback HTTP origin")
@@ -181,12 +192,18 @@ class LocalHTTPASRAdapter:
         self.port = parsed.port or 80
         self.runtime_dir = runtime_dir
         self.timeout_s = timeout_s
+        self.expected = expected
+
+    def _recording_id(self, audio_path: Path) -> str:
+        # Preserve legacy Whisper IDs and bind new SenseVoice retries to their own engine.
+        prefix = "sensevoice" if self.expected == "sensevoice" else "retest"
+        return f"{prefix}-{sha256_file(audio_path)[:24]}"
 
     def transcribe(self, audio_path: Path, request_id: str, *, segmented: bool = False, context: dict | None = None) -> dict[str, Any]:
         if context is not None:
             context = validate_wire_context(context)
             self._check_context_ready()
-        segment_id = f"retest-{sha256_file(audio_path)[:24]}"
+        segment_id = self._recording_id(audio_path)
         limit = MAX_SEGMENTED_SECONDS if segmented else MAX_SEGMENT_SECONDS
         wav_bytes = _prepare_wav(audio_path, self.runtime_dir, limit)
         if segmented:
@@ -197,7 +214,7 @@ class LocalHTTPASRAdapter:
         if context is not None:
             context = validate_wire_context(context)
             self._check_context_ready()
-        prefix = f"retest-{sha256_file(audio_path)[:24]}-"
+        prefix = self._recording_id(audio_path) + "-"
         if not segment_id.startswith(prefix):
             raise ASRIntegrationError("asr_segment_mismatch", 400, "待补转片段与原录音不匹配")
         wav_bytes = _prepare_wav(audio_path, self.runtime_dir, MAX_SEGMENTED_SECONDS)
@@ -230,6 +247,8 @@ class LocalHTTPASRAdapter:
         if health is None:
             return {"ready": False, "status": "unavailable", "message": "识别服务忙或未就绪，请稍后刷新"}
         version = health.get("router_version")
+        if self.expected and _version_family(version) != self.expected:
+            return {"ready": False, "status": "unavailable", "message": "识别模型与配置不一致"}
         if version == "fixture-v1":
             return {"ready": False, "status": "fixture", "version": version,
                     "message": "合成演示返回固定草稿，未加载识别模型"}
@@ -237,9 +256,9 @@ class LocalHTTPASRAdapter:
         context = isinstance(capabilities, dict) and capabilities.get("asr_context") == CONTEXT_VERSION
         result = {"ready": True, "status": "ready",
                   "message": "本地识别接口已就绪" + ("，支持简历术语对照" if context else "，未声明术语增强能力")}
-        # Do not pass arbitrary upstream strings, model paths or other metadata to the browser.
-        if isinstance(version, str) and re.fullmatch(
-                r"faster-whisper-(?:cpu|cuda)-(?:float16|int8_float16|float32|int8)-context-v2|cascade-v1", version):
+        if _version_family(version) == "sensevoice":
+            result["message"] = "自动识别语言，使用本机 CPU"
+        if _version_family(version) or version == "cascade-v1":
             result["version"] = version
         queue = _queue_snapshot(health.get("queue"))
         if queue is not None:
@@ -331,6 +350,11 @@ class LocalHTTPASRAdapter:
             "needs_review": any(part["needs_review"] for part in segments),
             "duration_ms": segments[-1]["end_ms"], "segments": segments,
         }
+        versions = {part["engine_version"] for part in segments if part.get("engine_version")}
+        if len(versions) > 1:
+            raise ASRIntegrationError("asr_engine_mismatch", 502, "分段识别的模型不一致，请重新转写")
+        if versions:
+            result["engine_version"] = versions.pop()
         if context is not None:
             completed_speech = [part for part in segments if part["status"] == "ok"]
             decisions = [part.get("context_decision") for part in completed_speech]
@@ -399,6 +423,9 @@ class LocalHTTPASRAdapter:
             raise ASRIntegrationError("asr_invalid_response", 502, "识别服务返回了无效响应")
         if payload.get("request_id") != request_id or payload.get("segment_id") != segment_id:
             raise ASRIntegrationError("asr_invalid_response", 502, "识别结果与本次录音不匹配")
+        version = payload.get("router_version")
+        if self.expected and _version_family(version) != self.expected:
+            raise ASRIntegrationError("asr_engine_mismatch", 502, "识别模型与选择不一致，未接收草稿")
         silence_gate = (payload.get("status") == "silence" and payload.get("context_applied") is False
                         and payload.get("context_decision") == "silence_gate"
                         and context is not None and payload.get("context_wire_hash") == context_wire_hash(context))
@@ -430,6 +457,8 @@ class LocalHTTPASRAdapter:
             "language_guess": payload.get("language_guess") if isinstance(payload.get("language_guess"), str) else "unknown",
             "needs_review": bool(payload.get("needs_review", False)),
         }
+        if _version_family(version):
+            result["engine_version"] = version
         if context is not None:
             result.update(context_applied=payload.get("context_applied") is True, context_hash=context["profile_hash"], context_version=CONTEXT_VERSION,
                           context_language_policy=context["language_policy"], context_wire_hash=context_wire_hash(context))
@@ -444,11 +473,30 @@ class ModelRegistry:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.asr: ASRAdapter = (
-            LocalHTTPASRAdapter(settings.asr_url, settings.runtime_dir, settings.asr_timeout_s)
+            LocalHTTPASRAdapter(settings.asr_url, settings.runtime_dir, settings.asr_timeout_s,
+                                expected="whisper" if settings.sensevoice_url else None)
             if settings.asr_url else UnavailableModelAdapter("asr")
+        )
+        self.sensevoice = (
+            LocalHTTPASRAdapter(settings.sensevoice_url, settings.runtime_dir, settings.asr_timeout_s,
+                                expected="sensevoice") if settings.sensevoice_url else None
         )
         self.llm: LLMAdapter = UnavailableModelAdapter("llm", bool(settings.llm_url))
         self.tts: TTSAdapter = UnavailableModelAdapter("tts", bool(settings.tts_url))
+
+    def draft_adapter(self, engine: str | None, *, with_context: bool, retry_id: str | None) -> ASRAdapter:
+        if engine is None and self.sensevoice and not with_context:
+            # Old saved segments were created with Whisper. Never mix recognition engines on retry.
+            engine = "whisper" if retry_id and retry_id.startswith("retest-") else "sensevoice"
+        if engine == "sensevoice":
+            if not self.sensevoice:
+                raise ASRIntegrationError("asr_engine_unavailable", 503, "尚未启动 SenseVoice")
+            if with_context:
+                raise ASRIntegrationError("asr_context_unsupported", 409, "术语增强需要选择 Whisper")
+            return self.sensevoice
+        if engine not in (None, "whisper"):
+            raise ASRIntegrationError("asr_engine_unavailable", 400, "无法使用所选模型")
+        return self.asr
 
     def status(self, *, probe_asr: bool = False) -> dict[str, Any]:
         capabilities = []
@@ -477,6 +525,14 @@ class ModelRegistry:
             })
         if probe_asr and isinstance(self.asr, LocalHTTPASRAdapter):
             capabilities[0].update(self.asr.probe(), checked_at=utc_now())
+        if self.sensevoice:
+            capabilities[0]["purpose"] = "Whisper"
+            other = {"capability": "asr_sensevoice", "kind": "asr", "purpose": "SenseVoice Small",
+                     "setting": "RETEST_SENSEVOICE_URL", "configured": True, "ready": False,
+                     "status": "configured_unverified", "message": "等待本机检查"}
+            if probe_asr:
+                other.update(self.sensevoice.probe(), checked_at=utc_now())
+            capabilities.insert(1, other)
         return {
             "mode": "loopback_model_experiment" if self.settings.agent_model_experiment else "local_only",
             "capabilities": capabilities,

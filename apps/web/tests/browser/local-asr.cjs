@@ -11,6 +11,7 @@ const root = resolve(__dirname, '../../../..');
 const origin = 'http://127.0.0.1:15187';
 const runtime = createRuntime('local-asr');
 const gpu = process.argv.includes('--cuda');
+const dual = process.argv.includes('--sensevoice');
 
 function selectInput() {
   if (!process.env.LINGXI_SYNTHETIC_DIR) throw new Error('Set LINGXI_SYNTHETIC_DIR to the bound synthetic benchmark directory.');
@@ -41,7 +42,10 @@ async function main() {
   // Do not send even synthetic prompts to an optional user-configured term model.
   process.env.RETEST_TERM_AGENT_URL = '';
   process.env.RETEST_LOCAL_ASR_PORT = '18797';
-  const server = startWorkbench(runtime, 15187, 18787, '', [gpu ? '--gpu-asr' : '--local-asr']);
+  process.env.RETEST_SENSEVOICE_PORT = '18807';
+  const server = startWorkbench(runtime, 15187, 18787, '', [
+    gpu ? '--gpu-asr' : '--local-asr', ...(dual ? ['--sensevoice'] : []),
+  ]);
   let browser;
   try {
     const asr = await ready(server);
@@ -56,6 +60,14 @@ async function main() {
     const errors = [];
     page.on('pageerror', error => errors.push(error.name));
     await page.goto(origin + '/topics/transformer');
+    const picker = page.getByRole('combobox', { name: '识别模型' });
+    if (dual) {
+      await picker.waitFor();
+      assert.equal(await picker.inputValue(), 'sensevoice');
+      assert.equal(await page.locator('.resume-context-panel').count(), 0);
+      assert.match(await picker.locator('option[value="whisper"]').innerText(), gpu ? /GPU FP16/ : /CPU INT8/);
+      await picker.selectOption('whisper');
+    }
     await page.locator('.resume-context-panel summary').click();
     await page.getByRole('textbox', { name: '项目描述或简历技术部分' }).fill('用 HNSW 和 FAISS 做检索，通过 BM25 召回，用 reranker 排序。');
     await page.getByRole('checkbox', { name: '提取并使用简历术语', exact: true }).check();
@@ -78,20 +90,50 @@ async function main() {
     assert.ok(['baseline', 'context'].includes(draft.selected_candidate));
     assert.ok(draft.text.length > 0);
     assert.equal(await editor.inputValue(), '保留人工修订');
-    await page.locator('.asr-draft-preview blockquote').waitFor();
+    await page.locator('.asr-draft-preview > blockquote').waitFor();
+    assert.equal(draft.engine_version, asr.version);
+    if (dual) {
+      assert.equal(draft.engine, 'whisper');
+      await picker.selectOption('sensevoice');
+      const again = page.waitForResponse(r => new URL(r.url()).pathname === '/api/asr/draft');
+      await page.getByRole('button', { name: '用所选模型重转' }).click();
+      const alternate = await (await again).json();
+      assert.equal(alternate.engine, 'sensevoice');
+      assert.equal(alternate.engine_version, 'sensevoice-small-cpu-int8-v1');
+      assert.equal(alternate.status, 'ok');
+      assert.equal(alternate.segment_id, draft.segment_id.replace(/^retest-/, 'sensevoice-'));
+      assert.equal(alternate.context_id, undefined);
+      assert.equal(await editor.inputValue(), '保留人工修订');
+      await page.locator('.asr-compare summary').click();
+      assert.equal(await page.locator('.asr-compare blockquote').textContent(), draft.text);
+      assert.equal(await page.locator('.asr-draft-preview > blockquote').textContent(), alternate.text);
+      for (const width of [1280, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        await page.screenshot({ path: resolve(runtime, 'compare-' + width + '.png'), fullPage: true });
+      }
+    }
     await page.goto(origin + '/models');
     await page.getByText(asr.version, { exact: true }).waitFor();
-    await page.getByText('P95 耗时', { exact: true }).waitFor();
+    const panel = page.locator('.asr-metrics').filter({ hasText: dual ? 'Whisper' : '转写性能' });
+    await panel.getByText('P95 耗时', { exact: true }).waitFor();
     const models = await (await fetch(origin + '/api/models/status')).json();
     const metrics = models.capabilities.find(row => row.capability === 'asr').recent;
+    if (dual) {
+      const sense = models.capabilities.find(row => row.capability === 'asr_sensevoice');
+      assert.equal(sense.recent.samples, 1);
+      assert.equal(sense.recent.failed, 0);
+      assert.equal(sense.version, 'sensevoice-small-cpu-int8-v1');
+      await page.locator('.asr-metrics').filter({ hasText: 'SenseVoice Small' }).getByText('P95 耗时').waitFor();
+    }
     assert.equal(metrics.samples, 1);
     assert.equal(metrics.failed, 0);
     assert.equal(metrics.fallbacks, 0);
     assert.ok(metrics.p95_ms >= metrics.p50_ms && metrics.p50_ms > 0);
     assert.ok(metrics.queue_p95_ms >= metrics.queue_p50_ms && metrics.queue_p50_ms >= 0);
-    await page.locator('.asr-queue').getByText('模型空闲').waitFor();
-    await page.locator('.asr-queue').getByText('排队超时 0 次').waitFor();
-    await page.locator('.asr-waits').filter({ hasText: /排队时间/ }).waitFor();
+    await panel.locator('.asr-queue').getByText('模型空闲').waitFor();
+    await panel.locator('.asr-queue').getByText('排队超时 0 次').waitFor();
+    await panel.locator('.asr-waits').filter({ hasText: /排队时间/ }).waitFor();
     assert.ok(metrics.encoder_calls > 0);
     const reuse = process.env.RETEST_WHISPER_REUSE || (gpu ? 'frontend' : 'none');
     assert.equal(metrics.feature_reuses, reuse === 'frontend' ? 1 : 0);
@@ -113,7 +155,7 @@ async function main() {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     }
     assert.deepEqual(errors, []);
-    const summary = { version: asr.version, synthetic: true, context: draft.context_decision, metrics };
+    const summary = { version: asr.version, dual, synthetic: true, context: draft.context_decision, metrics };
     writeFileSync(resolve(runtime, 'results.json'), JSON.stringify(summary, null, 2));
     console.log('PASS local ASR', JSON.stringify(summary));
   } finally {

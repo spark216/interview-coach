@@ -213,7 +213,11 @@ export interface AsrDraftSegment {
   selectedCandidate?: string;
 }
 
+export type AsrEngine = 'whisper' | 'sensevoice';
+
 export interface AsrDraftResult {
+  engine?: AsrEngine;
+  engineVersion?: string;
   requestId: string;
   segmentId: string;
   status: 'ok' | 'silence' | 'partial' | 'failed';

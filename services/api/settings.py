@@ -39,6 +39,7 @@ class Settings:
     term_agent_url: str = ""
     term_agent_token: str = field(default="", repr=False)
     noise_lab_dir: Path | None = None
+    sensevoice_url: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -56,6 +57,7 @@ class Settings:
             runtime_dir=runtime_dir,
             api_token=token,
             asr_url=validate_loopback_url(os.environ.get("RETEST_ASR_URL", ""), "RETEST_ASR_URL"),
+            sensevoice_url=validate_loopback_url(os.environ.get("RETEST_SENSEVOICE_URL", ""), "RETEST_SENSEVOICE_URL"),
             llm_url=validate_loopback_url(os.environ.get("RETEST_LLM_URL", ""), "RETEST_LLM_URL"),
             tts_url=validate_loopback_url(os.environ.get("RETEST_TTS_URL", ""), "RETEST_TTS_URL"),
             asr_timeout_s=float(os.environ.get("RETEST_ASR_TIMEOUT_S", "360")),

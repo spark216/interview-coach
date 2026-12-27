@@ -15,6 +15,7 @@ const { values } = parseArgs({ options: {
   'agent-model': { type: 'boolean' },
   'local-asr': { type: 'boolean' },
   'gpu-asr': { type: 'boolean' },
+  sensevoice: { type: 'boolean' },
   'api-only': { type: 'boolean' },
 } });
 const agentFixture = values['agent-fixture'];
@@ -23,12 +24,15 @@ const fixture = values.fixture || agentFixture || agentModel;
 const gpuAsr = values['gpu-asr'];
 if (gpuAsr && values['local-asr']) throw new Error('Choose only one local ASR device.');
 const localAsr = values['local-asr'] || gpuAsr;
+const senseVoice = values.sensevoice;
+if (senseVoice && !localAsr) throw new Error('Use --sensevoice with --gpu-asr or --local-asr.');
 if (fixture && localAsr) throw new Error('Choose either --fixture or --local-asr.');
 if (agentFixture && agentModel) throw new Error('Choose one Agent experiment mode.');
 if (agentModel && !(process.env.RETEST_LLM_URL && process.env.RETEST_LLM_TOKEN)) {
   throw new Error('Provide RETEST_LLM_URL and RETEST_LLM_TOKEN for the GPU experiment.');
 }
 const localAsrPort = Number(process.env.RETEST_LOCAL_ASR_PORT || '8769');
+const senseVoicePort = Number(process.env.RETEST_SENSEVOICE_PORT || '8770');
 const fixturePort = Number(process.env.RETEST_FIXTURE_PORT || '8768');
 const runtimeDir = resolve(projectRoot, process.env.INTERVIEW_RUNTIME_DIR
   || (agentModel ? '.runtime/retest_agent_model' : agentFixture ? '.runtime/retest_agent_fixture'
@@ -46,6 +50,7 @@ const env = {
   ...process.env,
   INTERVIEW_RUNTIME_DIR: runtimeDir,
   INTERVIEW_API_TOKEN: token,
+  RETEST_SENSEVOICE_URL: senseVoice ? `http://127.0.0.1:${senseVoicePort}` : '',
   RETEST_ASR_URL: fixture ? `http://127.0.0.1:${fixturePort}`
     : localAsr ? `http://127.0.0.1:${localAsrPort}`
     : (process.env.RETEST_ASR_URL ?? (values['api-only'] ? '' : 'http://127.0.0.1:8766')),
@@ -62,6 +67,7 @@ env.RETEST_AGENT_MODEL_EXPERIMENT = agentModel ? '1' : '0';
 const webPort = Number(process.env.PORT || '5173');
 const apiPort = Number(process.env.RETEST_API_PORT || '8767');
 const ports = [apiPort, ...(!values['api-only'] ? [webPort] : []),
+  ...(senseVoice ? [senseVoicePort] : []),
   ...(fixture ? [fixturePort] : localAsr ? [localAsrPort] : [])];
 if (ports.some(port => !Number.isInteger(port) || port < 1 || port > 65535)
     || new Set(ports).size !== ports.length) {
@@ -139,9 +145,17 @@ if (localAsr) {
     '--device', device, '--runtime-dir', resolve(runtimeDir, 'local_asr')], projectRoot, 'ASR ' + device.toUpperCase());
 }
 start(python, ['-I', apiEntry, '--port', String(apiPort)], projectRoot, 'API');
+if (senseVoice) {
+  start(python, ['-I', '-B', resolve(projectRoot, 'scripts/asr_sensevoice_service.py'), '--port', String(senseVoicePort),
+    '--runtime-dir', resolve(runtimeDir, 'sensevoice')], projectRoot, 'SenseVoice');
+}
 if (!values['api-only']) {
   const checks = [waitUntilReady(apiPort, '/api/health',
     body => body.status === 'ok' && body.service === 'retest-mvp', 'API')];
+  if (senseVoice) {
+    checks.push(waitUntilReady(senseVoicePort, '/health',
+      body => body.status === 'ready' && body.router_version === 'sensevoice-small-cpu-int8-v1', 'SenseVoice'));
+  }
   if (fixture || localAsr) {
     const version = fixture ? 'fixture-v1' : gpuAsr ? 'faster-whisper-cuda-' : 'faster-whisper-cpu-';
     checks.push(waitUntilReady(fixture ? fixturePort : localAsrPort, '/health',

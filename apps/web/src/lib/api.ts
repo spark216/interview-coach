@@ -1,4 +1,4 @@
-import type { AsrContextPreview, AsrDraftResult, AsrDraftSegment, SessionConfig } from '../types';
+import type { AsrContextPreview, AsrDraftResult, AsrDraftSegment, AsrEngine, SessionConfig } from '../types';
 import {
   dict,
   normalizeAttempt,
@@ -37,6 +37,8 @@ const errorLabels: Record<string, string> = {
   invalid_audio: '无法解码这段录音，请重新录制或手动填写。',
   audio_too_long: '录音超过本次转写的时长上限，请缩短后重录或手动填写。',
   asr_invalid_segment: '录音片段或参数不符合识别要求。',
+  asr_engine_unavailable: '所选模型未启动，请检查模型状态。',
+  asr_engine_mismatch: '返回的模型与选择不符，未接收草稿。请刷新模型状态后重试。',
   asr_loopback_rejected: '本地识别服务拒绝了转发请求，请检查服务配置。',
   asr_timeout: '识别服务响应超时，录音和文字已保留。服务可能仍在处理，请稍后重试。',
   asr_busy: '本机识别队列已满，录音和文字已保留。请等当前任务完成后再补转。',
@@ -203,12 +205,19 @@ export function mergeDraftSegment(draft: AsrDraftResult, recovered: AsrDraftSegm
   };
 }
 
-function draftUpload(blob: Blob, contextId?: string): FormData {
+function draftUpload(blob: Blob, contextId?: string, engine?: AsrEngine): FormData {
   const extension = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : blob.type.includes('wav') ? 'wav' : 'webm';
   const form = new FormData();
   form.append('file', blob, `recording.${extension}`);
   if (contextId) form.append('context_id', contextId);
+  if (engine) form.append('engine', engine);
   return form;
+}
+
+function checkEngine(raw: Record<string, unknown>, engine?: AsrEngine, version?: string) {
+  if ((engine && raw.engine !== engine) || (version && raw.engine_version !== version)) {
+    throw new ApiError(errorLabels.asr_engine_mismatch, 409, 'asr_engine_mismatch');
+  }
 }
 
 export const api = {
@@ -270,9 +279,10 @@ export const api = {
       effectiveHash: optionalText(raw.context_effective_hash),
     };
   },
-  async asrDraft(blob: Blob, signal?: AbortSignal, segmented = false, contextId?: string): Promise<AsrDraftResult> {
+  async asrDraft(blob: Blob, signal?: AbortSignal, segmented = false, contextId?: string, engine?: AsrEngine): Promise<AsrDraftResult> {
     const path = segmented ? '/api/asr/draft?segmented=true' : '/api/asr/draft';
-    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob, contextId), signal }));
+    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob, contextId, engine), signal }));
+    checkEngine(raw, engine);
     const status = optionalText(raw.status);
     if (status !== 'ok' && status !== 'silence' && !(segmented && (status === 'partial' || status === 'failed'))) {
       throw new ApiError('识别服务返回了无法确认的状态。', 502, 'asr_invalid_response');
@@ -285,6 +295,8 @@ export const api = {
     return {
       requestId: optionalText(raw.request_id),
       segmentId: optionalText(raw.segment_id),
+      engine: raw.engine === 'sensevoice' || raw.engine === 'whisper' ? raw.engine : undefined,
+      engineVersion: optionalText(raw.engine_version) || undefined,
       status,
       text: optionalText(raw.text),
       languageGuess: optionalText(raw.language_guess, 'unknown'),
@@ -300,9 +312,11 @@ export const api = {
       selectedCandidate: optionalText(raw.selected_candidate) || undefined,
     };
   },
-  async retryAsrSegment(blob: Blob, segmentId: string, signal: AbortSignal, contextId?: string): Promise<AsrDraftSegment> {
+  async retryAsrSegment(blob: Blob, segmentId: string, signal: AbortSignal, contextId?: string,
+                        engine?: AsrEngine, engineVersion?: string): Promise<AsrDraftSegment> {
     const path = `/api/asr/draft/segments/${encodeURIComponent(segmentId)}/retry`;
-    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob, contextId), signal }));
+    const raw = dict(await request(path, { method: 'POST', body: draftUpload(blob, contextId, engine), signal }));
+    checkEngine(raw, engine, engineVersion);
     if (contextId && raw.context_id !== contextId) throw new ApiError('补转术语上下文与原草稿不匹配。', 502, 'asr_context_invalid');
     const segment = parseDraftSegment(raw);
     if (segment.id !== segmentId || (segment.status !== 'ok' && segment.status !== 'silence')) throw invalidDraftSegment();
