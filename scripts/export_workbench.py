@@ -14,6 +14,11 @@ FILES = (
     "docs/36-asr-performance.md",
     "docs/37-asr-serving.md",
     "docs/38-noise-lab.md",
+    "docs/screenshots/dual-asr.png",
+    "docs/screenshots/evidence.png",
+    "docs/screenshots/review.png",
+    "docs/screenshots/revisit.png",
+    "docs/screenshots/terms.png",
     "scripts/asr_context_audio.py",
     "scripts/asr_context_eval.py",
     "scripts/asr_context_plan.py",
@@ -86,6 +91,7 @@ def main() -> None:
     with ZipFile(args.output, mode="x", compression=ZIP_DEFLATED) as archive:
         guide = quick_start.read_text(encoding="utf-8")
         archive.writestr("README.md", guide.replace("](../services/", "](services/")
+                         .replace("](screenshots/", "](docs/screenshots/")
                          .replace("](../scripts/", "](scripts/")
                          .replace("](../src/", "](src/")
                          .replace("](35-local-whisper.md", "](docs/35-local-whisper.md")
