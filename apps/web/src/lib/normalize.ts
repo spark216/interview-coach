@@ -68,7 +68,7 @@ function strings(value: unknown): string[] {
 }
 
 function sessionTitle(mode: string): string {
-  return mode === 'quick' ? '快速规则模拟' : mode === 'standard' ? '标准规则模拟' : '规则模拟';
+  return mode === 'quick' ? '快速练习' : mode === 'standard' ? '标准模拟' : '模拟面试';
 }
 
 export function normalizeQuestion(input: unknown): Question {
@@ -90,6 +90,8 @@ export function normalizeTask(input: unknown): StudyTask {
   const raw = dict(input);
   return {
     id: optionalText(raw.id, raw.task_id, raw.attempt_id),
+    questionId: optionalText(raw.question_id, dict(raw.question).id),
+    customPrompt: raw.custom_prompt === true,
     title: optionalText(raw.title, raw.name, raw.task, raw.label, raw.question_prompt, '未命名任务'),
     description: optionalText(raw.description, raw.detail, raw.reason, raw.subtitle, raw.topic_title),
     kind: optionalText(raw.kind, raw.type, raw.task_type, raw.question_kind),
@@ -138,6 +140,7 @@ export function normalizeDashboard(input: unknown): DashboardData {
       planMode: optionalText(profile.plan_mode, profile.plan, root.plan_mode),
     },
     stats: {
+      completedSessions: optionalNumber(root.completed_sessions, stats.completed_sessions),
       topicsCompleted: optionalNumber(stats.topics_completed, stats.completed_topics, coverage.completed, coverage.covered),
       topicsTotal: optionalNumber(stats.topics_total, stats.total_topics, coverage.total),
       dueReviews: optionalNumber(stats.due_reviews, stats.review_due, root.due_review_count, root.review_count),
@@ -147,6 +150,7 @@ export function normalizeDashboard(input: unknown): DashboardData {
     primaryTask: primary ? normalizeTask(primary) : reviews[0] ?? null,
     nextTasks: collection(root.next_tasks ?? today.next_tasks ?? root.tasks ?? today.tasks, ['items']).map(normalizeTask),
     reviewQueue: reviews,
+    activeSession: root.active_session ? normalizeSessionSummary(root.active_session) : null,
     recentSessions: collection(root.recent_sessions ?? root.sessions ?? root.review_history, ['items']).map(normalizeSessionSummary),
   };
 }
@@ -270,13 +274,16 @@ function normalizeDimension(input: unknown): ReportDimension {
   };
 }
 
-function normalizeReportItem(input: unknown, index: number): ReportItem {
+export function normalizeReportItem(input: unknown, index: number): ReportItem {
   const raw = dict(input);
   const attempt = dict(raw.attempt);
   const evaluation = dict(raw.evaluation ?? raw.review);
   return {
     id: optionalText(raw.id, raw.turn_id, raw.answer_id, String(index)),
     attemptId: optionalText(raw.attempt_id, attempt.id, raw.id),
+    sessionId: optionalText(raw.session_id, attempt.session_id),
+    questionId: optionalText(raw.question_id, attempt.question_id),
+    customPrompt: raw.custom_prompt === true || Boolean(dict(raw.project_follow_up).prompt),
     topicId: optionalText(raw.topic_id, attempt.topic_id),
     stage: optionalText(raw.topic_title, raw.stage, raw.section, raw.phase, raw.question_kind),
     question: optionalText(raw.question_prompt, raw.question, raw.question_text, raw.prompt, dict(raw.question).text),

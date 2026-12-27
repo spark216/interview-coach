@@ -103,10 +103,11 @@ async function main() {
       if (width < 900) {
         await page.locator('.sidebar').waitFor({ state: 'hidden' });
         assert.ok(await page.locator('.model-table-wrap').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-        await page.getByRole('button', { name: '打开导航' }).click();
-        await page.locator('.sidebar').waitFor({ state: 'visible' });
+        const tools = page.getByRole('dialog', { name: '语音工具' });
+        await page.getByRole('button', { name: '语音工具' }).click();
+        await tools.getByRole('link', { name: '模型状态' }).waitFor();
         await page.keyboard.press('Escape');
-        await page.locator('.sidebar').waitFor({ state: 'hidden' });
+        await tools.waitFor({ state: 'hidden' });
       }
       await page.screenshot({ path: resolve(runtime, 'status-' + width + '.png'), fullPage: true });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));

@@ -38,7 +38,6 @@ interface AsrDraftPanelProps {
   recording: RecordingResult | null;
   transcript: string;
   disabled?: boolean;
-  tone?: 'light' | 'dark';
   onApply: (text: string) => void;
   scope: string;
   restoredDraft: AsrDraftResult | null;
@@ -47,7 +46,7 @@ interface AsrDraftPanelProps {
 }
 
 export function AsrDraftPanel({
-  recording, transcript, disabled = false, tone = 'light', onApply, scope, restoredDraft, onRestore, questionText = '',
+  recording, transcript, disabled = false, onApply, scope, restoredDraft, onRestore, questionText = '',
 }: AsrDraftPanelProps) {
   const [phase, setPhase] = useState<DraftPhase>(restoredDraft ? (restoredDraft.status === 'silence' ? 'silence' : 'ready') : 'idle');
   const [draft, setDraft] = useState<AsrDraftResult | null>(restoredDraft);
@@ -194,32 +193,31 @@ export function AsrDraftPanel({
 
   const apply = () => {
     if (!draft || !canApply || disabled) return;
-    if (transcript.trim() && !window.confirm('使用草稿将替换当前手动转写。确定继续吗？')) return;
+    if (transcript.trim() && !window.confirm('用草稿替换当前回答？')) return;
     onApply(draft.text);
     setApplied(true);
   };
 
+  const fixture = import.meta.env.LINGXI_PUBLIC_FIXTURE === '1';
   const tooLong = (recording?.durationMs ?? 0) > MAX_DRAFT_DURATION_MS;
 
   return (
-    <section className={`asr-draft-panel asr-draft-${tone}`} aria-live="polite">
-      <div className="asr-draft-heading">
-        <div><Icon name="wave" size={19} /><strong>语音转写草稿</strong><span>最长 120 秒</span></div>
+    <section className="asr-draft-panel" aria-live="polite">
+      {recording && <div className="asr-draft-heading">
+        {fixture && <Badge tone="indigo">演示模式 · 固定草稿</Badge>}
         <button type="button" className="button button-secondary" onClick={() => void generate()} disabled={!recording || disabled || tooLong || !context.ready || phase === 'loading' || Boolean(retryingId)}>
           <Icon name={phase === 'error' ? 'refresh' : 'wave'} size={17} />{phase === 'loading' ? '正在生成…' : phase === 'error' ? '重试生成' : '生成转写'}
         </button>
-      </div>
+      </div>}
       <ResumeContextPanel questionText={questionText} disabled={disabled || phase === 'loading' || Boolean(retryingId)} onChange={setContext} />
-      {phase === 'idle' && !recoverable && <p className="asr-draft-hint">{recording ? '主动生成可编辑初稿，不会自动覆盖手动文字。' : '停止录音后即可生成转写；也可以直接手动填写。'}</p>}
       {recoverable && !recording && (
         <button type="button" className="button button-secondary asr-draft-recover" disabled={disabled}
           onClick={() => onRestore(recoverable)}>恢复上次长答草稿</button>
       )}
       {tooLong && <p className="asr-draft-warning">录音超过 120 秒。可缩短后重录，或保留录音并手动填写。</p>}
-      {phase === 'loading' && <p className="asr-draft-hint"><span className="loading-dot" />正在上传并生成草稿。期间可以重录，旧结果会被丢弃。</p>}
+      {phase === 'loading' && <p className="asr-draft-hint"><span className="loading-dot" />正在本机转写…</p>}
       {phase === 'silence' && <div className="asr-draft-warning"><Icon name="alert" size={17} />未检测到有效语音。请回听录音，必要时重录或手动填写。</div>}
-      {phase === 'silence' && draft?.contextDecision === 'silence_gate' && <p className="asr-draft-hint">未检测到语音，未进行上下文识别。</p>}
-      {phase === 'error' && <div className={`inline-error ${tone === 'light' ? 'light' : ''}`} role="alert"><Icon name="alert" size={17} /><p>{error}</p></div>}
+      {phase === 'error' && <div className="inline-error" role="alert"><Icon name="alert" size={17} /><p>{error}</p></div>}
       {draft && (phase === 'ready' || draft.segments.length > 0) && (
         <div className="asr-draft-preview">
           {draft.segments.length > 0 && persistence === 'saved' && <p className="asr-draft-storage">已在本浏览器暂存七天，刷新后可恢复。</p>}
@@ -250,16 +248,18 @@ export function AsrDraftPanel({
             </ol>
           )}
           {draft.status === 'partial' && <p className="asr-draft-warning">部分录音未识别。请按时间范围回听并补写缺口。</p>}
-          {draft.contextId && draft.segments.some(part => part.status === 'failed' || part.status === 'not_attempted') && <p className="asr-draft-hint">补转沿用原草稿的术语。若上下文已过期，可重新预览相同描述与确认词后补转；更换词表需重新生成完整草稿。</p>}
+          {draft.contextId && draft.segments.some(part => part.status === 'failed' || part.status === 'not_attempted') && <p className="asr-draft-hint">补转须沿用原术语。更换术语后请重新生成完整草稿。</p>}
           {canApply && (
             <>
               {!draft.segments.length && reviewHint(draft.contextDecision) &&
                 <p className="asr-draft-hint">{reviewHint(draft.contextDecision)}</p>}
               <div className="asr-draft-meta">
                 <Badge tone={draft.status === 'partial' ? 'amber' : 'teal'}>
-                  {draft.status === 'partial' ? '部分草稿 · 有缺口' : 'ASR 草稿 · 未保存'}
+                  {draft.status === 'partial' ? '部分识别' : '转写草稿'}
                 </Badge>
-                {draft.languageGuess && <Badge>{draft.languageGuess}</Badge>}
+                {draft.languageGuess && draft.languageGuess !== 'unknown' && <Badge>
+                  {draft.languageGuess === 'zh' ? '中文' : draft.languageGuess === 'en' ? '英语' : draft.languageGuess}
+                </Badge>}
                 {draft.needsReview && <Badge tone="amber">需回听复核</Badge>}
                 {draft.contextApplied === true && <Badge tone="teal">{draft.selectedCandidate === 'baseline' ? '已对照术语，保留普通草稿' : '已应用简历术语'}</Badge>}
                 {draft.contextId && draft.contextApplied !== true && <Badge tone="amber">{
@@ -269,8 +269,9 @@ export function AsrDraftPanel({
               </div>
               <blockquote>{draft.text}</blockquote>
               <div className="asr-draft-actions">
-                <button type="button" className="button button-primary" onClick={apply} disabled={disabled}><Icon name="check" size={17} />{applied ? '已应用草稿' : '使用草稿并修订'}</button>
-                <span>{applied ? '草稿已进入手动文本区，请回听修改后再保存。' : '应用后可继续编辑。'}</span>
+                <button type="button" className="button button-primary" onClick={apply} disabled={disabled || (applied && transcript === draft.text)}>
+                  <Icon name="check" size={17} />{applied && transcript === draft.text ? '已应用草稿' : '使用草稿并修订'}
+                </button>
               </div>
             </>
           )}

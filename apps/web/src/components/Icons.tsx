@@ -1,8 +1,22 @@
 import type { SVGProps } from 'react';
 
-export type IconName = 'home' | 'book' | 'mic' | 'history' | 'cpu' | 'menu' | 'close' | 'arrow' | 'clock' | 'calendar' | 'play' | 'check' | 'alert' | 'lock' | 'chevron' | 'refresh' | 'search' | 'file' | 'square' | 'wave' | 'back' | 'edit' | 'external';
+export type IconName = 'home' | 'book' | 'mic' | 'history' | 'cpu' | 'menu' | 'close' | 'arrow' | 'clock' | 'calendar' | 'play' | 'check' | 'alert' | 'lock' | 'chevron' | 'refresh' | 'search' | 'file' | 'square' | 'wave' | 'back' | 'edit' | 'external' | 'panel' | 'noise' | 'right' | 'chart' | 'headphones' | 'layers' | 'more' | 'plus' | 'filter' | 'down' | 'return' | 'target' | 'list' | 'undo';
 
 const paths: Record<IconName, React.ReactNode> = {
+  panel: <><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16M5.5 9h.3m-.3 3h.3"/></>,
+  noise: <path d="M2 10v4m4-8v12m4-15v18m4-11v4m4-8v12m4-9v6"/>,
+  chart: <><path d="M3 20V4m0 16h18M8 15v-4m5 4V5m5 10V8"/></>,
+  right: <path d="m9 6 6 6-6 6"/>,
+  headphones: <><path d="M3 14v-2a9 9 0 1 1 18 0v2"/><rect x="3" y="12" width="5" height="9" rx="2"/><rect x="16" y="12" width="5" height="9" rx="2"/></>,
+  layers: <path d="m3 7 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5M3 17l9 5 9-5"/>,
+  more: <><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></>,
+  plus: <path d="M12 5v14M5 12h14"/>,
+  filter: <path d="M4 6h16M7 12h10m-7 6h4"/>,
+  down: <path d="M12 3v17M5 13l7 7 7-7"/>,
+  return: <path d="M20 5v9H4m6-6-6 6 6 6"/>,
+  target: <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/></>,
+  list: <path d="M9 6h12M9 12h12M9 18h12M3 6h.4M3 12h.4M3 18h.4"/>,
+  undo: <path d="M4 4v6h6m-6 0a9 9 0 1 1 .4 6"/>,
   home: <><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5M9 21v-7h6v7"/></>,
   book: <><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H11v18H6.5A2.5 2.5 0 0 0 4 22Z"/><path d="M20 4.5A2.5 2.5 0 0 0 17.5 2H13v18h4.5A2.5 2.5 0 0 1 20 22Z"/></>,
   mic: <><rect x="8" y="2" width="8" height="13" rx="4"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/></>,

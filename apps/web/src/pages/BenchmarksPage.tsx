@@ -6,13 +6,6 @@ import { experiments, parseReport, percentage, type Comparison, type Score } fro
 import './benchmarks.css';
 
 const metrics = ['混合错误率', '术语命中率', 'P95 耗时'] as const;
-const findings = [
-  '直接提示多找回 4 次术语，却也增加了 4 次编辑。只看术语命中会漏掉这部分代价。',
-  '轻度噪声下，直接提示比普通解码少了 3 次编辑。双遍校验保留了普通稿。',
-  '直接提示命中 16 次术语，普通稿和双遍校验各命中 8 次。三者的总错误率相差不到 1 个百分点。',
-  '直接提示和双遍校验都是 131 次编辑，但前者多命中 9 次术语。总错误率相同，错的内容可能不同。',
-  '噪声功率超过语音。普通解码没有命中术语，直接提示仍命中 9 次。三种方法的错误率都超过一半。',
-];
 
 function CompareBars({ report }: { report: Comparison }) {
   const [metric, setMetric] = useState(0);
@@ -38,9 +31,9 @@ function CompareBars({ report }: { report: Comparison }) {
         <strong>{display(row)}</strong>
       </div>)}
     </div>
-    <p className="bench-caption">{metric === 0 ? '越低越好。把替换、删除和插入相加，再除以参考词元总数。'
-      : metric === 1 ? '越高越好。按语音中术语出现的次数计算，同时检查未说术语误插入。'
-      : '越低越好。只统计有计时的片段，未计入加载、上传和转码。'}</p>
+    <p className="bench-caption">{metric === 0 ? '混合错误率 =（替换 + 删除 + 插入）÷ 参考词元数，越低越好。'
+      : metric === 1 ? '术语命中次数 ÷ 术语出现次数，越高越好。'
+      : '95% 的已计时片段耗时不超过此值，不含加载、上传和转码。'}</p>
   </section>;
 }
 
@@ -62,7 +55,7 @@ function Counts({ report }: { report: Comparison }) {
         </dl>
       </article>)}
     </div>
-    <p className="bench-caption">未说术语的分母按每条样本中未出现的受跟踪术语计数。缺少统计或分母为零时显示「—」。</p>
+    <p className="bench-caption">误插入的分母为各样本中未出现的目标术语数之和。缺少统计或分母为零时显示「—」。</p>
   </section>;
 }
 
@@ -93,44 +86,40 @@ export function BenchmarksPage() {
   }
 
   return <div className="page bench-page">
-    <PageHeader title="语音评测" description="对同一组音频比较识别策略，权衡错词、术语命中和处理耗时。"
-      actions={<>
-        <Link to="/benchmarks/noise" className="button button-secondary"><Icon name="wave" size={17}/>噪声检测实验</Link>
-        <input hidden ref={input} type="file" accept=".json,application/json" aria-label="选择评分报告" onChange={importFile}/>
-        {local && <button type="button" className="button button-secondary" disabled={busy}
-          onClick={() => { setError(''); setLocal(null); }}>返回公开示例</button>}
-        <button type="button" className="button button-primary" disabled={busy} onClick={() => input.current?.click()}>
-          <Icon name="file" size={17}/>{busy ? '正在校验' : '导入本地报告'}</button>
-      </>} />
-    {error && <div className="bench-error" role="alert"><Icon name="alert" size={19}/>{error} 当前图表未更换。</div>}
-    <section className="bench-experiment" aria-label="评测条件">
+    <PageHeader title="语音评测" actions={<>
+      <Link to="/benchmarks/noise" className="button button-secondary"><Icon name="noise" size={17} />噪声检测实验</Link>
+      <input hidden ref={input} type="file" accept=".json,application/json" aria-label="选择评分报告" onChange={importFile} />
+      {local && <button type="button" className="button button-secondary" disabled={busy}
+        onClick={() => { setError(''); setLocal(null); }}>返回公开示例</button>}
+      <button type="button" className="button button-primary" disabled={busy} onClick={() => input.current?.click()}>
+        <Icon name="file" size={17} />{busy ? '正在校验' : '导入本地报告'}
+      </button>
+    </>} />
+    {error && <p className="bench-error" role="alert"><Icon name="alert" size={18} />{error}</p>}
+    <section className="surface bench-experiment" aria-label="评测条件">
       <div className="bench-experiment-head">
         <div>
-          <div className="bench-kicker"><span />{local ? '本地导入 · 合成评测' : '公开合成实验 · 固定结果'}</div>
-          <h2>{local ? '单模型配对报告' : '噪声怎样影响技术词识别？'}</h2>
-          <p>{report.samples - report.controls} 条语音 · {report.controls} 条无语音对照
-            {!local && ' · Whisper base · RTX 3060 Ti · FP16 · beam 5'}</p>
+          <div className="bench-kicker">{local ? '本地导入 · 合成评测' : '公开示例 · 合成语音'}</div>
+          <h2>{local ? '单模型配对报告' : 'Whisper base'}</h2>
+          <p>{report.samples - report.controls} 条语音 · {report.controls} 条静音或噪声对照
+            {!local && ' · RTX 3060 Ti · FP16 · beam 5'}</p>
         </div>
         {!local && <div className="bench-levels" role="group" aria-label="信噪比">
           {experiments.map((example, i) => <button type="button" key={example.label} aria-pressed={selected === i}
             onClick={() => setSelected(i)}>{example.label}</button>)}
         </div>}
       </div>
-      {!local && <p className="bench-hint">选择信噪比查看同一批语音的不同加噪版本。数值越低，噪声越强。0 dB 表示语音与噪声的平均功率相同。</p>}
       <CompareBars report={report} />
-      <div className="bench-finding" role="status">
-        <Icon name={local ? 'lock' : 'wave'} size={21}/>
-        <p>{local ? '只在浏览器内查看汇总数字。图中名称指词表配置，具体解码策略以同次推理的 run.json 为准。' : findings[selected]}</p>
-      </div>
+      {local && <p className="bench-caption"><Icon name="lock" size={14} /> 报告仅在当前页面读取，离开后清除。</p>}
     </section>
-    <Counts report={report}/>
-    <aside className="bench-notes">
-      {!local && <div><h2>5 秒纯噪声为什么也要测？</h2>
-        <p>在同一条纯噪声对照上，关闭语音检测后，双遍识别输出了 112 个词元。开启后输出为空。这个例子只能说明该次测试的结果。</p>
-        <p>语音来自 Windows 合成器，参考文本未经人工听写。加噪使用固定白噪声，结果无法代表自然面试、口音或远场表现。</p></div>}
-      <div><h2>复查自己的实验</h2>
-        <p>选择配对评分脚本生成的单模型 report.json，最大 2 MiB。此页不上传文件、不显示文件名，不将导入结果写入本地存储。刷新或离开即清除。</p>
-        <p>请使用合成报告。模型状态页展示当前服务的滚动计时，两处的计时范围不同。</p></div>
-    </aside>
+    <Counts report={report} />
+    <details className="bench-notes">
+      <summary>评测条件与报告格式</summary>
+      {!local && <>
+        <p>Windows 合成语音叠加固定白噪声，参考文本来自合成脚本。信噪比越低，噪声越强。0 dB 时语音与噪声平均功率相同。</p>
+        <p>5 秒纯噪声对照中，双遍识别关闭语音检测时输出了 112 个词元，开启后输出为空。合成结果不能代表真实面试表现。</p>
+      </>}
+      <p>导入单模型的配对评分文件 report.json，最大 2 MiB。每组须有相同的模型版本和统计分母，解码设置可查同批次的 run.json。</p>
+    </details>
   </div>;
 }

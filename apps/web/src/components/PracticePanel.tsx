@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useAnswerGuard } from '../hooks/useAnswerGuard';
 import { useDraftRecording } from '../hooks/useDraftRecording';
 import { api } from '../lib/api';
 import type { Attempt, Question, RecordingResult } from '../types';
@@ -6,20 +8,67 @@ import { AudioRecorder } from './AudioRecorder';
 import { AsrDraftPanel } from './AsrDraftPanel';
 import { Icon } from './Icons';
 import { ScoreInput } from './ScoreInput';
-import { LocalNote } from './UI';
+import { LocalNote, ScoreBadge } from './UI';
+
+interface AnswerFieldsProps {
+  id: string;
+  scope: string;
+  question: Question;
+  draft: ReturnType<typeof useDraftRecording>;
+  score: number | null;
+  setScore: (value: number) => void;
+  onCaptureChange: (active: boolean) => void;
+  onRecording?: (value: RecordingResult | null) => void;
+  onCaptureEnded?: (at: number) => void;
+  saving: boolean;
+  saved: boolean;
+}
+
+export function AnswerFields({
+  id, scope, question, draft, score, setScore, onCaptureChange, onRecording,
+  onCaptureEnded, saving, saved,
+}: AnswerFieldsProps) {
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const { recording, transcript, setTranscript } = draft;
+  const apply = (text: string) => {
+    setTranscript(text);
+    editor.current?.focus();
+  };
+
+  return <>
+    {(!saved || recording) && <AudioRecorder value={recording} onChange={onRecording ?? draft.setCapturedRecording}
+      onCaptureChange={onCaptureChange} onCaptureEnded={onCaptureEnded} disabled={saving || saved} />}
+    {saved ? <div className="saved-answer">
+      <div className="row-between"><strong>我的回答</strong><ScoreBadge score={score} /></div>
+      <p>{transcript}</p>
+    </div> : <>
+      <AsrDraftPanel key={draft.panelKey} recording={recording} transcript={transcript}
+        disabled={saving} onApply={apply} scope={scope} questionText={question.prompt}
+        restoredDraft={draft.restoredDraft} onRestore={draft.restoreDraft} />
+      <div className="transcript-field">
+        <label htmlFor={id}>回答内容</label>
+        <textarea id={id} ref={editor} rows={3} value={transcript} required disabled={saving}
+          onChange={e => setTranscript(e.target.value)}
+          placeholder="直接输入回答，或录音后使用转写草稿" />
+      </div>
+      <ScoreInput value={score} onChange={setScore} disabled={saving} />
+    </>}
+  </>;
+}
 
 interface PracticePanelProps {
   topicId: string;
-  question: Question | null;
-  onSaved?: (attempt: Attempt) => void;
+  question: Question;
+  number: number;
+  count: number;
+  nextLink?: string;
 }
 
-export function PracticePanel({ topicId, question, onSaved }: PracticePanelProps) {
-  const draftScope = question?.id ? `practice:${topicId}:${question.id}` : '';
-  const {
-    recording, transcript, setTranscript, setCapturedRecording, clearStoredDraft,
-    restoreDraft, restoredDraft, panelKey,
-  } = useDraftRecording(draftScope);
+export function PracticePanel({ topicId, question, number, count, nextLink }: PracticePanelProps) {
+  const draftScope = `practice:${topicId}:${question.id}`;
+  const draft = useDraftRecording(draftScope);
+  const { recording, transcript, setTranscript, setCapturedRecording, clearStoredDraft } = draft;
+  const [capturing, setCapturing] = useState(false);
   const [selfScore, setSelfScore] = useState<number | null>(null);
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [saving, setSaving] = useState(false);
@@ -27,38 +76,39 @@ export function PracticePanel({ topicId, question, onSaved }: PracticePanelProps
   const [audioWarning, setAudioWarning] = useState('');
   const [showOutline, setShowOutline] = useState(false);
 
+  const unsaved = !attempt && (capturing || Boolean(recording || transcript.trim()) || selfScore !== null);
+  useAnswerGuard(unsaved || Boolean(audioWarning && recording), saving);
+
   const uploadAudio = async (savedAttempt: Attempt, audio: RecordingResult) => {
     setAudioWarning('');
     try {
       const withAudio = await api.uploadAttemptAudio(savedAttempt.id, audio.blob);
       setAttempt({ ...savedAttempt, ...withAudio, id: withAudio.id || savedAttempt.id, hasAudio: true });
-      return true;
     } catch (reason) {
       setAudioWarning(reason instanceof Error ? `文字与自评已保存，录音上传失败：${reason.message}` : '文字与自评已保存，录音上传失败。');
-      return false;
     }
   };
 
   const save = async () => {
     setError('');
-    if (!question?.id) {
-      setError('当前主题没有已发布的问题 ID，无法保存自测。');
+    if (capturing || saving) return;
+    if (!question.id) {
+      setError('题目缺少编号，暂时无法保存。');
       return;
     }
     if (!transcript.trim()) {
-      setError('请先手动记录回答内容或要点，再保存这次自测。');
+      setError('请填写回答内容。');
       return;
     }
     if (selfScore === null) {
-      setError('请选择 0、1 或 2 分作为你的自评。');
+      setError('请选择自评分数。');
       return;
     }
     if (attempt) {
       if (recording && !attempt.hasAudio) {
         setSaving(true);
-        const uploaded = await uploadAudio(attempt, recording);
+        await uploadAudio(attempt, recording);
         setSaving(false);
-        if (uploaded) onSaved?.({ ...attempt, hasAudio: true });
       }
       return;
     }
@@ -71,12 +121,11 @@ export function PracticePanel({ topicId, question, onSaved }: PracticePanelProps
         selfScore,
         durationMs: recording?.durationMs ?? 0,
       });
-      if (!created.id) throw new Error('API 未返回作答 ID，无法关联录音。');
+      if (!created.id) throw new Error('未收到保存结果，请检查练习记录。');
       clearStoredDraft();
       setAttempt(created);
-      const uploaded = recording ? await uploadAudio(created, recording) : true;
+      if (recording) await uploadAudio(created, recording);
       setShowOutline(true);
-      if (uploaded) onSaved?.({ ...created, hasAudio: Boolean(recording) });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败，请重试。');
     } finally {
@@ -92,56 +141,43 @@ export function PracticePanel({ topicId, question, onSaved }: PracticePanelProps
     setError('');
     setAudioWarning('');
     setShowOutline(false);
+    window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
-  return (
-    <div className="practice-panel">
-      <div className="practice-question">
-        <span className="evidence-pin"><Icon name="mic" size={16} />口头自测</span>
-        <h3>{question?.prompt || '围绕本主题做一次口头回答'}</h3>
-        <p>先组织自己的回答。系统不会监听内容后自动打分，保存的是你的录音、人工转写和自评。</p>
+  return <article className="surface answer-card" id="self-test">
+    <header className="practice-question">
+      <div className="row-between">
+        <div className="question-index">第 {number} / {count} 题</div>
+        {question.difficulty && <small>{question.difficulty === 'main' ? '首问' : question.difficulty === 'follow_up' ? '追问' : question.difficulty}</small>}
       </div>
-      <AudioRecorder value={recording} onChange={setCapturedRecording} disabled={saving || Boolean(attempt)} />
-      {!attempt && <AsrDraftPanel key={panelKey} recording={recording} transcript={transcript}
-        disabled={saving} onApply={setTranscript} tone="light" scope={draftScope}
-        questionText={question?.prompt}
-        restoredDraft={restoredDraft} onRestore={restoreDraft} />}
-      <div className="transcript-field">
-        <label htmlFor={`transcript-${topicId}`}>手动转写与回答要点 <span>必填</span></label>
-        <textarea
-          id={`transcript-${topicId}`}
-          value={transcript}
-          onChange={(event) => setTranscript(event.target.value)}
-          placeholder="回听后，在这里记录你的实际回答。不要填写希望说出的答案。"
-          rows={6}
-          disabled={saving || Boolean(attempt)}
-        />
-        <small>可主动生成 ASR 草稿；此处保留可编辑文本，保存以修订后内容为准。</small>
-      </div>
-      <ScoreInput value={selfScore} onChange={setSelfScore} disabled={saving || Boolean(attempt)} />
-      {error && <p className="inline-error light" role="alert">{error}</p>}
-      {audioWarning && (
-        <div className="inline-warning" role="alert">
-          <Icon name="alert" size={18} /><p>{audioWarning} 录音仍保留在上方播放器中。</p>
-        </div>
-      )}
-      {attempt && !audioWarning && <p className="save-confirmation" role="status"><Icon name="check" size={18} />本次回答已保存，作答提纲现在可以展开。</p>}
+      <h2>{question.prompt}</h2>
+    </header>
+    {(question.outline.length > 0 || question.hint) && <div className="answer-outline">
+      <button className="text-button" aria-expanded={showOutline} onClick={() => setShowOutline(!showOutline)}>
+        <Icon name="list" size={16} />{showOutline ? '收起提纲' : '查看作答提纲'}<Icon name="down" size={14} />
+      </button>
+      {showOutline && (question.outline.length ? <ul>{question.outline.map(point => <li key={point}>{point}</li>)}</ul> : <p>{question.hint}</p>)}
+    </div>}
+    <AnswerFields id={'transcript-' + topicId} scope={draftScope} question={question} draft={draft}
+      score={selfScore} setScore={setSelfScore} onCaptureChange={setCapturing} saving={saving} saved={Boolean(attempt)} />
+    {error && <p className="inline-error" role="alert">{error}</p>}
+    {audioWarning && <p className="inline-warning" role="alert"><Icon name="alert" size={18} />{audioWarning}</p>}
+    <div className="answer-footer">
+      {attempt && !saving && !audioWarning ? <p className="answer-saved" role="status"><Icon name="check" size={17} />本次回答已保存{nextLink && <Link className="text-link" to="/reviews?tab=practice">查看记录</Link>}</p> : <LocalNote />}
       <div className="practice-actions">
-        <button className="button button-primary" onClick={() => void save()} disabled={saving || !question || Boolean(attempt?.hasAudio) || Boolean(attempt && !recording)}>
-          <Icon name={attempt && recording && !attempt.hasAudio ? 'refresh' : 'check'} size={18} />
-          {saving ? '正在保存…' : attempt && recording && !attempt.hasAudio ? '重试上传录音' : attempt ? '已保存' : '保存回答与自评'}
-        </button>
-        {attempt && <button className="button button-secondary" onClick={reset}>保留原回答，再答一次</button>}
+        {!attempt || saving || audioWarning ? <button className="button button-primary" onClick={() => void save()} disabled={saving || capturing}>
+          <Icon name={audioWarning ? 'refresh' : 'check'} size={17} />
+          {saving ? '正在保存…' : audioWarning ? '重试上传录音' : '保存回答与自评'}
+        </button> : <>
+          <button className="button button-secondary" onClick={reset}><Icon name="refresh" size={16} />再答一次</button>
+          <Link className="button button-primary" to={nextLink ?? '/reviews?tab=practice'}>
+            {nextLink ? '下一题' : '查看练习记录'}<Icon name="arrow" size={17} />
+          </Link>
+        </>}
       </div>
-      {question && question.outline.length > 0 && (
-        <div className="answer-outline">
-          <button className="text-button" aria-expanded={showOutline} onClick={() => setShowOutline((shown) => !shown)}>
-            <Icon name="chevron" size={17} />{showOutline ? '收起来自考纲的作答提纲' : '查看作答提纲'}
-          </button>
-          {showOutline && <ul>{question.outline.map((point) => <li key={point}>{point}</li>)}</ul>}
-        </div>
-      )}
-      <LocalNote />
     </div>
-  );
+    {question.followUps.length > 0 && <details className="extra-questions">
+      <summary>相关追问</summary><ol>{question.followUps.map(q => <li key={q}>{q}</li>)}</ol>
+    </details>}
+  </article>;
 }

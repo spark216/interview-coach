@@ -50,6 +50,7 @@ const env = {
     : localAsr ? `http://127.0.0.1:${localAsrPort}`
     : (process.env.RETEST_ASR_URL ?? (values['api-only'] ? '' : 'http://127.0.0.1:8766')),
 };
+env.LINGXI_PUBLIC_FIXTURE = fixture ? '1' : '0';
 if (fixture) env.RETEST_CONTENT_PROFILE = 'demo';
 // Demo prompts stay with the built-in catalog.
 if (env.RETEST_CONTENT_PROFILE === 'demo') {

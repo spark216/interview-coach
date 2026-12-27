@@ -65,12 +65,12 @@ export function ResumeContextPanel({ questionText, disabled, onChange }: {
     rememberedOpen = event.currentTarget.open;
     setOpen(event.currentTarget.open);
   }}>
-    <summary>简历术语增强 <span>{enabled ? (busy ? '正在分析…' : '已启用') : '可选'}</span></summary>
+    <summary>简历术语 {enabled && <span>{busy ? '正在分析…' : '已启用'}</span>}</summary>
     {open && <>
-    <p>根据项目经历和当前题目准备中英文术语，帮助识别混合表达。请填写技术经历，省略姓名、电话和邮箱。</p>
+    <p>只填技术经历，省略姓名、电话和邮箱。启用后会结合题目提取转写术语。</p>
     <label htmlFor={`${id}-resume`}>项目描述或简历技术部分</label>
     <textarea id={`${id}-resume`} rows={3} maxLength={24000} value={resume} disabled={disabled}
-      placeholder="例如：使用 LoRA 微调语音识别模型，以 FastAPI 提供服务，用 Redis 缓存结果。"
+      placeholder="用 FastAPI 部署语音识别模型"
       onChange={event => { setResume(event.target.value); setConfirmed([]); setPreview(null); }} />
     <label className="resume-context-toggle">
       <input type="checkbox" checked={enabled} disabled={disabled} onChange={event => setEnabled(event.target.checked)} />
@@ -83,13 +83,13 @@ export function ResumeContextPanel({ questionText, disabled, onChange }: {
         {preview.hotwords.length ? preview.hotwords.map(word => <span key={word}>{word}</span>) : <p>当前描述没有匹配到术语。可以补充项目名称或技术栈。</p>}
       </div>
       {suggestions.length > 0 && <fieldset disabled={disabled}>
-        <legend>相关术语建议：仅勾选本项目可能涉及的词</legend>
+        <legend>勾选项目用到的术语</legend>
         {suggestions.map(term => <label key={term}>
           <input type="checkbox" checked={confirmed.includes(term)} onChange={event => setConfirmed(previous =>
             event.target.checked ? [...previous, term] : previous.filter(item => item !== term))} />{term}
         </label>)}
       </fieldset>}
-      <p className="resume-context-note">{preview.agentStatus === 'catalog_only' ? '当前使用本地术语库。' : preview.agentStatus.includes('fallback') ? '术语模型未能提供建议，已使用本地术语库。' : '已检查术语模型候选的原文依据。'} 原简历不落盘、不随录音传给识别服务；显式配置的术语模型会收到移除邮箱、网址和电话后的技术描述。页面内描述在刷新后清除，请回听确认草稿。</p>
+      <p className="resume-context-note">{preview.agentStatus === 'catalog_only' ? '当前使用本地术语库。' : preview.agentStatus.includes('fallback') ? '术语模型未能提供建议，已使用本地术语库。' : '已检查术语模型候选的原文依据。'} 页面刷新后清除描述。若已配置术语模型，它会收到去除邮箱、网址和电话后的技术描述。</p>
     </>}
     </>}
   </details>;

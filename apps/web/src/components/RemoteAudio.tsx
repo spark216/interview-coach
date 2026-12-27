@@ -32,15 +32,15 @@ export function RemoteAudio({ attemptId, hasAudio }: { attemptId: string; hasAud
     }
   };
 
-  if (!attemptId || !hasAudio) return <p className="audio-unavailable"><Icon name="wave" size={17} />本次没有可回放的录音</p>;
+  if (!attemptId || !hasAudio) return null;
   return (
     <div className="remote-audio">
-      {url ? <audio controls preload="none" src={url}>当前浏览器不支持音频播放。</audio> : (
+      {url ? <audio controls autoPlay aria-label="回听已保存的录音" preload="metadata" src={url}>当前浏览器不支持音频播放。</audio> : (
         <button className="button button-secondary" onClick={() => void load()} disabled={loading}>
           <Icon name="play" size={16} />{loading ? '正在读取录音…' : '加载并回放录音'}
         </button>
       )}
-      {error && <div className="inline-error light" role="alert"><p>{error}</p><button className="text-button" onClick={() => void load()}>重试</button></div>}
+      {error && <div className="inline-error" role="alert"><p>{error}</p><button className="text-button" onClick={() => void load()}>重试</button></div>}
     </div>
   );
 }

@@ -145,7 +145,7 @@ async function saveAnswer(page, transcript) {
   await page.locator('#session-transcript').fill(transcript);
   await page.getByRole('radio', { name: /部分覆盖/ }).click();
   await page.getByRole('button', { name: '回答完毕，保存记录' }).click();
-  await page.getByText('本题已保存。进入下一题不会覆盖这条记录。', { exact: true }).waitFor();
+  await page.getByText('本题已保存。', { exact: true }).waitFor();
 }
 
 async function exercise(browser, test) {

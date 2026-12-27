@@ -8,9 +8,10 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from interview_data_factory.common import ensure_local_path
 from interview_data_factory.asr_context_transport import CONTEXT_VERSION, effective_context_hash, encode_context_header, validate_wire_context
@@ -190,6 +191,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/topics/{topic_id}")
     def topic(topic_id: str):
         return library.topic(topic_id)
+
+    @app.get("/api/attempts")
+    def attempts(
+        scope: Literal["practice", "review", "answers"] = "practice",
+        offset: int = Query(default=0, ge=0, le=2_147_483_647),
+        limit: int = Query(default=12, ge=1, le=50),
+    ):
+        return repository.attempt_history(scope, offset, limit)
 
     @app.post("/api/practice/attempts", status_code=201)
     def create_practice(payload: PracticeAttemptInput):

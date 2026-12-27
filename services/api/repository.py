@@ -13,6 +13,14 @@ from .database import Database
 from .follow_up import PROJECT_FOLLOW_UP, PROJECT_INTRO
 
 
+# Count answers against the session index in the same read as the session.
+# In particular, listing N sessions must not open N additional connections.
+_SESSION_SELECT = """
+    SELECT s.*, (SELECT COUNT(*) FROM attempts a WHERE a.session_id = s.id) AS answered_count
+    FROM sessions s
+"""
+
+
 class RepositoryError(RuntimeError):
     def __init__(self, code: str, status: int = 409):
         self.code = code
@@ -58,16 +66,12 @@ class Repository:
         value["review_resolved"] = bool(value.pop("review_resolved_at"))
         return value
 
-    def _session_summary(self, row: sqlite3.Row) -> dict[str, Any]:
+    @staticmethod
+    def _session_summary(row: sqlite3.Row) -> dict[str, Any]:
         value = dict(row)
         question_ids = json.loads(value.pop("question_ids"))
-        with self.database.connect() as connection:
-            answered = connection.execute(
-                "SELECT COUNT(*) FROM attempts WHERE session_id = ?", (value["id"],)
-            ).fetchone()[0]
         value.update({
             "question_count": len(question_ids),
-            "answered_count": answered,
             "report_url": f"/reports/{value['id']}",
         })
         return value
@@ -144,7 +148,7 @@ class Repository:
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         with self.database.connect() as connection:
-            row = connection.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            row = connection.execute(_SESSION_SELECT + " WHERE s.id = ?", (session_id,)).fetchone()
             if not row:
                 raise RepositoryError("session_not_found", 404)
             current_question = None
@@ -306,9 +310,42 @@ class Repository:
             )
         return self.get_attempt(attempt_id)
 
+    def attempt_history(self, scope: str, offset: int, limit: int) -> dict[str, Any]:
+        # The dashboard only previews six entries. Page through the full queue
+        # separately, without returning recording paths, blobs or upload metadata.
+        where = {
+            "answers": "1 = 1",
+            "practice": "session_id IS NULL",
+            "review": "self_score < 2 AND review_resolved_at IS NULL",
+        }[scope]
+        with self.database.connect() as connection:
+            connection.execute("BEGIN")
+            total = connection.execute(f"SELECT COUNT(*) FROM attempts WHERE {where}").fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT id, session_id, topic_id, question_id, manual_transcript, self_score,
+                           duration_ms, created_at, audio_path IS NOT NULL AS has_audio,
+                           review_resolved_at IS NOT NULL AS review_resolved
+                    FROM attempts WHERE {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?""",
+                (limit, offset),
+            ).fetchall()
+            items = []
+            for row in rows:
+                topic, question = self.library.question(row["question_id"])
+                original_prompt = question["prompt"]
+                if row["session_id"] and row["question_id"] == PROJECT_FOLLOW_UP:
+                    follow_up = self._project_follow_up(connection, row["session_id"])
+                    question = self._session_question(row["question_id"], follow_up)
+                items.append({
+                    **dict(row), "topic_title": topic["title"], "question_prompt": question["prompt"],
+                    "has_audio": bool(row["has_audio"]), "review_resolved": bool(row["review_resolved"]),
+                    "expected_points": question.get("expected_points", []),
+                    "custom_prompt": question["prompt"] != original_prompt,
+                })
+        return {"items": items, "total": total}
+
     def list_sessions(self) -> list[dict[str, Any]]:
         with self.database.connect() as connection:
-            rows = connection.execute("SELECT * FROM sessions ORDER BY created_at DESC").fetchall()
+            rows = connection.execute(_SESSION_SELECT + " ORDER BY s.created_at DESC, s.rowid DESC").fetchall()
         return [self._session_summary(row) for row in rows]
 
     def report(self, session_id: str) -> dict[str, Any]:
@@ -342,6 +379,11 @@ class Repository:
 
     def dashboard(self) -> dict[str, Any]:
         with self.database.connect() as connection:
+            connection.execute("BEGIN")
+            recent = connection.execute(_SESSION_SELECT + " ORDER BY s.created_at DESC, s.rowid DESC LIMIT 4").fetchall()
+            active = connection.execute(
+                _SESSION_SELECT + " WHERE s.status = 'active' ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1"
+            ).fetchone()
             answers = connection.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
             completed = connection.execute("SELECT COUNT(*) FROM sessions WHERE status = 'completed'").fetchone()[0]
             review_count = connection.execute(
@@ -349,7 +391,7 @@ class Repository:
             ).fetchone()[0]
             review_rows = connection.execute(
                 """SELECT * FROM attempts WHERE self_score < 2 AND review_resolved_at IS NULL
-                   ORDER BY created_at DESC LIMIT 6"""
+                   ORDER BY created_at DESC, rowid DESC LIMIT 6"""
             ).fetchall()
             follow_ups = {
                 row["session_id"]: self._project_follow_up(connection, row["session_id"])
@@ -358,14 +400,18 @@ class Repository:
         reviews = []
         for row in review_rows:
             attempt = self._attempt(row)
-            topic, _ = self.library.question(attempt["question_id"])
+            topic, original = self.library.question(attempt["question_id"])
             question = self._session_question(attempt["question_id"], follow_ups.get(attempt["session_id"]))
-            reviews.append({**attempt, "topic_title": topic["title"], "question_prompt": question["prompt"]})
+            reviews.append({
+                **attempt, "topic_title": topic["title"], "question_prompt": question["prompt"],
+                "custom_prompt": question["prompt"] != original["prompt"],
+            })
         return {
             "answers_count": answers,
             "completed_sessions": completed,
             "review_count": review_count,
             "reviews": reviews,
-            "recent_sessions": self.list_sessions()[:4],
+            "recent_sessions": [self._session_summary(row) for row in recent],
+            "active_session": self._session_summary(active) if active else None,
             "topic_progress": self.topic_progress(),
         }

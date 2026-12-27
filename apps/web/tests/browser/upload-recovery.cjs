@@ -73,7 +73,7 @@ async function caseRun(browser, name, storeOnServer, finish) {
 
     await page.unroute(audioRoute);
     await page.reload();
-    await page.getByText('当前题已有保存记录', { exact: true }).waitFor();
+    await page.getByText('用合成音轨验证录音恢复。', { exact: true }).waitFor();
     const advance = page.getByRole('button', { name: '进入下一题' });
     if (finish === 'expire') {
       await page.getByText('本题已保存。', { exact: false }).waitFor();

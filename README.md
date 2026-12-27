@@ -4,16 +4,19 @@
 
 把一段中英文面试回答变成可以回听、修订和复盘的记录。录音留在本机，语音识别只生成草稿。追问引用已经确认的回答，识别中断时可以单独补转失败的片段。
 
-**[观看 85 秒语音推理实录](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-inference-captioned.mp4)** · [3 分 48 秒产品演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4) · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [噪声模型](docs/38-noise-lab.md) · [工程取舍](docs/34-context-asr-portfolio.md)
+**[98 秒产品演示](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-captioned.mp4)** · [85 秒语音推理实录](https://github.com/spark216/interview-coach/raw/refs/heads/main/docs/demo/lingxi-inference-captioned.mp4) · [快速开始](docs/quick-start.md) · [识别设计](docs/33-resume-context-asr.md) · [评测报告](docs/35-local-whisper.md) · [推理优化](docs/36-asr-performance.md) · [服务压测](docs/37-asr-serving.md) · [噪声模型](docs/38-noise-lab.md) · [工程取舍](docs/34-context-asr-portfolio.md)
 
-两部视频均为 1080p 无声字幕版。[推理实录](docs/demo/lingxi-inference-captioned.mp4)用模拟麦克风输入全新的合成回答，实际运行本机 Whisper 与 ONNX Runtime。00:27 查看同一请求的复用次数，00:37 看三轮计时汇总，00:44 比较固定识别结果，00:58 在 CPU 上复测噪声分类器。画面经过剪辑，计时以实验报告为准。
+两部视频均为 1080p 无声字幕版，使用合成语音和公开演示题库。
 
-[产品演示](docs/demo/lingxi-captioned.mp4)使用预置交互，术语树动画、逐字返回和示例追问用于说明操作流程。当前可运行的本机语音识别在录音结束后按片段处理。
+[产品演示](docs/demo/lingxi-captioned.mp4)展示桌面和手机布局。00:20 查看本机 GPU 上 Whisper base 的原始转写，00:28 按合成原文校正错词，00:53 退出并恢复模拟，01:08 逐题复盘，01:20 切换语音评测条件。操作画面经过剪辑和加速，识别性能请查实测报告。
+
+[推理实录](docs/demo/lingxi-inference-captioned.mp4)使用此前的界面，实际运行本机 Whisper 与 ONNX Runtime。00:27 查看同一请求的复用次数，00:37 看三轮计时汇总，00:44 比较固定识别结果，00:58 在 CPU 上复测噪声分类器。
 
 ## 近期迭代
 
-| 日期 | 改动 | 本机合成语音对照 |
+| 日期 | 改动 | 验证结果 |
 | --- | --- | --- |
+| 2026-12-27 | [重排练习、录音、续答和复盘流程](docs/quick-start.md#练习和复盘) | [浏览器回归](apps/web/tests/browser/navigation.cjs)覆盖 320、390、768、1024 和 1440 像素宽度，检查未保存提醒、原题重练和记录分页 |
 | 2026-12-27 | [让等待超时的转写释放队列名额](docs/37-asr-serving.md#queue-expiry) | 单等待位压力测试中，过期片段进入模型 6 次 → 0 次，后续有效请求成功 0/6 → 6/6 |
 | 2026-12-26 | [按语音分批复测 ONNX 噪声模型](docs/38-noise-lab.md#replay-memory) | 进程峰值内存中位数从 237.9 降至 80.8 MiB，2,064 对模型分数逐项相同 |
 | 2026-12-24 | [为 Whisper 配置 CPU 线程数](docs/37-asr-serving.md#cpu-threads) | 4 线程调至 6 线程后，38 次转写总耗时减少 6.84% |
@@ -71,7 +74,7 @@ npm.cmd --prefix apps/web ci
 npm.cmd --prefix apps/web run dev:agent-fixture
 ```
 
-打开 [127.0.0.1:5173](http://127.0.0.1:5173)，选择「准备复试」进入自测。合成模式返回固定转写，可预览术语。需要识别自己的录音时，按[本机语音配置](docs/quick-start.md#local-asr)准备模型。
+打开 [127.0.0.1:5173](http://127.0.0.1:5173)，在「练习台」直接开始三题模拟，或按 Ctrl + K 搜题。单题和模拟回答都能在「练习记录」回听、复习和重练。合成模式返回固定草稿，可预览术语。需要识别自己的录音时，按[本机语音配置](docs/quick-start.md#local-asr)准备模型。
 
 | 入口 | 用途 |
 | --- | --- |

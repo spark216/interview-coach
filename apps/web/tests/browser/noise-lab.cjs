@@ -25,12 +25,13 @@ async function main() {
     const bars = page.locator('.bench-bar strong');
     async function visitFromScrolledPage(width) {
       await page.setViewportSize({ width, height: 616 });
-      await page.goto(origin + '/models');
-      await page.locator('.model-table-wrap').waitFor();
+      await page.goto(origin + '/topics');
+      await page.locator('.topic-row').first().waitFor();
       await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }));
       assert.ok(await page.evaluate(() => window.scrollY > 0));
-      if (width < 900) await button('打开导航').click();
-      await page.locator('.sidebar').getByRole('link', { name: '语音评测' }).click();
+      if (width < 900) await button('语音工具').click();
+      const nav = width < 900 ? page.getByRole('dialog', { name: '语音工具' }) : page.locator('.sidebar');
+      await nav.getByRole('link', { name: '语音评测' }).click();
       await button('原始').waitFor();
       assert.equal(await page.evaluate(() => window.scrollY), 0, 'The next page must open at the top');
       await page.evaluate(() => window.scrollTo({ top: 180, behavior: 'instant' }));

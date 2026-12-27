@@ -1,53 +1,102 @@
-import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, Outlet, useLocation, useOutletContext } from 'react-router-dom';
 import { useApi } from '../hooks/useApi';
 import { api } from '../lib/api';
 import { formatDate } from '../lib/format';
+import { practiceLink } from '../lib/practice';
+import type { Topic } from '../types';
 import { Icon } from '../components/Icons';
-import { Badge, EmptyState, ErrorState, LoadingState, PageHeader } from '../components/UI';
+import { TopicIcon } from '../components/PracticeArt';
+import { Badge, EmptyState, ErrorState, LoadingState, PageHeader, ScoreBadge } from '../components/UI';
+
+const initialFilters = { query: '', tier: '', progress: '全部' };
+
+// Filters survive visiting a question, without putting search text in the URL or disk storage.
+export function TopicsArea() {
+  const { state } = useLocation();
+  const [filters, setFilters] = useState(() => state?.practiced
+    ? { ...initialFilters, progress: '已练习' } : initialFilters);
+  return <Outlet context={{ filters, setFilters }} />;
+}
+
+function practiceStatus(topic: Topic) {
+  if (!topic.attempts) return '未练习';
+  if (topic.lastSelfScore === null) return '未自评';
+  return topic.lastSelfScore === 2 ? '回答完整' : '待加强';
+}
 
 export function TopicsPage() {
   const { data, error, loading, reload } = useApi(() => api.topics(), []);
-  const [query, setQuery] = useState('');
-  const [tier, setTier] = useState('all');
-  const tiers = useMemo(() => Array.from(new Set((data ?? []).map((topic) => topic.tier).filter(Boolean))), [data]);
-  const filtered = (data ?? []).filter((topic) => {
-    const matchesTier = tier === 'all' || topic.tier === tier;
-    const haystack = `${topic.title} ${topic.summary} ${topic.category}`.toLowerCase();
-    return matchesTier && haystack.includes(query.trim().toLowerCase());
+  const { filters, setFilters } = useOutletContext<{
+    filters: typeof initialFilters;
+    setFilters: (next: typeof initialFilters) => void;
+  }>();
+  const { query, tier, progress } = filters;
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const tiers = Array.from(new Set(data?.map(topic => topic.tier).filter(Boolean)));
+  const groups = ['全部', '未练习', '已练习', '待加强', '回答完整'];
+  if (data?.some(topic => practiceStatus(topic) === '未自评')) groups.push('未自评');
+
+  const filtered = (data ?? []).flatMap(topic => {
+    if (tier && topic.tier !== tier) return [];
+    if (progress === '已练习' ? !topic.attempts : progress !== '全部' && progress !== practiceStatus(topic)) return [];
+    const text = [topic.title, topic.summary, topic.category].join(' ').toLowerCase();
+    const matches = terms.length ? topic.questions.filter(q => {
+      const question = q.prompt.toLowerCase();
+      return terms.every(term => text.includes(term) || question.includes(term));
+    }) : [];
+    if (!matches.length && !terms.every(term => text.includes(term))) return [];
+    return [{ topic, matches }];
   });
 
-  return (
-    <div className="page topics-page">
-      <PageHeader title="准备复试" description="按真实样本范围组织学习。覆盖场次只描述当前资料，不代表学校命题概率。" actions={<Link className="button button-secondary" to="/simulation"><Icon name="mic" size={18} />进入规则模拟</Link>} />
-      <div className="topic-toolbar">
-        <label className="search-field"><Icon name="search" size={19} /><span className="sr-only">搜索主题</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索主题、概念或方向" /></label>
-        <div className="filter-chips" aria-label="按主题层级筛选">
-          <button className={tier === 'all' ? 'filter-chip active' : 'filter-chip'} onClick={() => setTier('all')}>全部</button>
-          {tiers.map((item) => <button key={item} className={tier === item ? 'filter-chip active' : 'filter-chip'} onClick={() => setTier(item)}>{item}</button>)}
+  return <div className="page topics-page">
+    <PageHeader title="专项练习" actions={data?.length ? <>
+      {tiers.length === 1 && <Badge>{tiers[0]}</Badge>}
+      <span className="muted">{data.length} 个主题 · {data.reduce((sum, t) => sum + (t.questionCount ?? t.questions.length), 0)} 道题</span>
+    </> : null} />
+    {loading ? <LoadingState /> : error ? <ErrorState message={error} onRetry={reload} /> :
+      !data?.length ? <EmptyState title="题库为空" /> : <>
+        <div className="topic-toolbar">
+          <div className="search-field">
+            <Icon name="search" size={19} />
+            <input aria-label="搜索主题和题目" placeholder="搜索主题和题目" autoComplete="off"
+              value={query} onChange={e => setFilters({ ...filters, query: e.target.value })} />
+            {query && <button className="icon-button" aria-label="清空搜索" onClick={() => setFilters({ ...filters, query: '' })}><Icon name="close" size={17} /></button>}
+          </div>
+          {tiers.length > 1 && <select aria-label="筛选分类" value={tier} onChange={e => setFilters({ ...filters, tier: e.target.value })}>
+            <option value="">全部分类</option>
+            {tiers.map(t => <option key={t}>{t}</option>)}
+          </select>}
+          <div className="filter-chips" role="group" aria-label="按最近一次自评筛选">
+            {groups.map(group => <button key={group} aria-pressed={group === progress}
+              className={'filter-chip' + (group === progress ? ' active' : '')}
+              onClick={() => setFilters({ ...filters, progress: group })}>{group}</button>)}
+          </div>
         </div>
-      </div>
-      {loading ? <LoadingState label="正在读取学习地图" /> : error ? <ErrorState message={error} onRetry={reload} /> : !data?.length ? <EmptyState title="学习地图还是空的" description="后端尚未发布主题。前端不会用内置示例题替代真实资料。" /> : (
-        <>
-          <div className="list-summary"><span>显示 {filtered.length} / {data.length} 个主题</span><span>样本口径由后端资料包提供</span></div>
-          {filtered.length ? <div className="topic-list">{filtered.map((topic) => (
-            <article className="topic-row" key={topic.id}>
-              <div className="topic-row-main">
-                <div className="topic-tags">{topic.tier && <Badge tone="indigo">{topic.tier}</Badge>}{topic.mastery && <Badge tone={topic.mastery === 'C' ? 'teal' : topic.mastery === 'B' ? 'amber' : 'neutral'}>掌握状态 {topic.mastery}</Badge>}{topic.lastSelfScore !== null && <Badge tone={topic.lastSelfScore === 2 ? 'teal' : 'amber'}>最近自评 {topic.lastSelfScore} 分</Badge>}</div>
-                <h2><Link to={`/topics/${topic.id}`}>{topic.title}</Link></h2>
-                <p>{topic.summary || '该主题尚未提供摘要，可进入详情查看已发布的问题与资料。'}</p>
-                <div className="topic-row-facts"><span>{topic.questionCount ?? '—'} 个已发布问题</span><span>{topic.attempts ?? 0} 次作答记录</span><span>最近练习：{topic.lastPracticedAt ? formatDate(topic.lastPracticedAt) : '尚无记录'}</span></div>
+        <span className="sr-only" role="status">{filtered.length} 个匹配主题</span>
+        {filtered.length > 0 ? <div className="surface row-list topic-list">
+          {filtered.map(({ topic, matches }) => <article key={topic.id}>
+            <Link className="topic-row" to={practiceLink(topic.id, matches[0]?.id)}>
+              <TopicIcon topic={topic} />
+              <div className="topic-info">
+                <h2>{topic.title}</h2>
+                <p>{matches.length === 1 ? matches[0].prompt : topic.summary}</p>
               </div>
-              <div className="topic-coverage">
-                <span>样本覆盖</span>
-                <strong className={topic.coverageCount === null ? 'coverage-text' : ''}>{topic.coverageCount !== null ? <>{topic.coverageCount}{topic.coverageTotal !== null ? ` / ${topic.coverageTotal}` : ''}<small> 场</small></> : topic.coverageLabel || '未报告'}</strong>
-                <p>只表示出现记录<br />不是“必考率”</p>
+              <div className="topic-count">
+                <span>{topic.questionCount ?? topic.questions.length} 题</span>
+                {Boolean(topic.attempts) && <small>{topic.attempts} 次作答</small>}
               </div>
-              <div className="topic-row-actions"><Link className="button button-secondary" to={`/topics/${topic.id}`}><Icon name="book" size={17} />阅读</Link><Link className="button button-primary" to={`/topics/${topic.id}#self-test`}><Icon name="mic" size={17} />口头自测</Link></div>
-            </article>
-          ))}</div> : <EmptyState title="没有匹配的主题" description="换一个关键词或清除层级筛选。" action={<button className="button button-secondary" onClick={() => { setQuery(''); setTier('all'); }}>清除筛选</button>} />}
-        </>
-      )}
-    </div>
-  );
+              <div className="topic-status">
+                {topic.attempts ? <ScoreBadge score={topic.lastSelfScore} /> : <span className="muted">未练习</span>}
+                {topic.lastPracticedAt && <time dateTime={topic.lastPracticedAt}>{formatDate(topic.lastPracticedAt, true)}</time>}
+              </div>
+              <span className="row-go">{topic.questions.length ? '练习' : '阅读'}<Icon name="right" size={16} /></span>
+            </Link>
+            {matches.length > 1 && <div className="matching-questions">
+              {matches.map(q => <Link to={practiceLink(topic.id, q.id)} key={q.id}>{q.prompt}<Icon name="right" size={16} /></Link>)}
+            </div>}
+          </article>)}
+        </div> : <EmptyState title="没有匹配的主题" action={<button className="button button-secondary" onClick={() => setFilters(initialFilters)}>清除筛选</button>} />}
+      </>}
+  </div>;
 }

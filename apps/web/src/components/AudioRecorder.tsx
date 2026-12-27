@@ -14,10 +14,11 @@ interface AudioRecorderProps {
   value: RecordingResult | null;
   onChange: (recording: RecordingResult | null) => void;
   disabled?: boolean;
+  onCaptureChange?: (capturing: boolean) => void;
   onCaptureEnded?: (at: number) => void;
 }
 
-export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnded }: AudioRecorderProps) {
+export function AudioRecorder({ value, onChange, disabled = false, onCaptureChange, onCaptureEnded }: AudioRecorderProps) {
   const [status, setStatus] = useState<RecorderStatus>(value ? 'recorded' : 'idle');
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
@@ -38,6 +39,9 @@ export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnde
   valueRef.current = value;
   onChangeRef.current = onChange;
   onCaptureEndedRef.current = onCaptureEnded;
+
+  const capturing = status === 'recording' || status === 'requesting' || status === 'processing';
+  useEffect(() => { onCaptureChange?.(capturing); }, [capturing, onCaptureChange]);
 
   const stopCapture = () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -133,7 +137,7 @@ export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnde
   const start = async () => {
     setError('');
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setError('当前浏览器不支持 MediaRecorder。请换用新版 Chrome 或 Edge；仍可使用下方手动转写。');
+      setError('当前浏览器无法录音。请用 Chrome 或 Edge，或直接填写回答。');
       return;
     }
     setStatus('requesting');
@@ -169,12 +173,13 @@ export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnde
         if (event.data.size > 0) chunksRef.current.push(event.data);
       };
       recorder.onerror = () => {
-        setError('录音过程中断。请重录，已填写的手动转写不会丢失。');
+        setError('录音中断，请重录。已填写的文字仍保留。');
         stopCapture();
         setStatus('idle');
       };
       recorder.onstop = () => {
         if (!mountedRef.current) return;
+        stopCapture();
         const type = recorder.mimeType || mimeType || chunksRef.current[0]?.type || 'audio/webm';
         const blob = new Blob(chunksRef.current, { type });
         if (!blob.size) {
@@ -205,7 +210,7 @@ export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnde
         const current = Date.now() - startedAtRef.current;
         setElapsed(current);
         if (current >= 600_000 && recorder.state === 'recording') {
-          setError('已达到单次 10 分钟上限，录音已停止。请保存回答，或重新录音。');
+          setError('已录满 10 分钟，录音已停止。');
           setStatus('processing');
           captureEndedAt.current = Math.round(performance.timeOrigin + performance.now());
           recorder.stop();
@@ -218,9 +223,9 @@ export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnde
       setStatus('idle');
       const name = reason instanceof DOMException ? reason.name : '';
       if (name === 'NotAllowedError' || name === 'SecurityError') {
-        setError('麦克风权限未开启。请在浏览器地址栏的站点设置中允许麦克风，或直接填写手动转写。');
+        setError('麦克风权限未开启。请在浏览器中允许录音，或直接填写回答。');
       } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
-        setError('没有检测到可用麦克风。连接设备后重试，或直接填写手动转写。');
+        setError('未找到麦克风。请连接设备或直接填写回答。');
       } else {
         setError(reason instanceof Error ? `无法开始录音：${reason.message}` : '无法开始录音，请检查设备后重试。');
       }
@@ -244,48 +249,28 @@ export function AudioRecorder({ value, onChange, disabled = false, onCaptureEnde
     canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
   };
 
-  const shownDuration = status === 'recorded' && value ? value.durationMs : elapsed;
+  const live = status === 'recording';
 
-  return (
-    <section className={`audio-recorder ${status === 'recording' ? 'is-recording' : ''}`} aria-label="回答录音">
-      <div className="recorder-heading">
-        <div>
-          <span className="recorder-status">
-            <span className={`record-dot record-${status}`} />
-            {status === 'recording' ? '正在录音' : status === 'recorded' ? '录音已保留在本页' : status === 'processing' ? '正在生成录音文件' : status === 'requesting' ? '正在请求麦克风权限' : '准备录音'}
-          </span>
-          <span className="recorder-time">{formatDuration(shownDuration)}</span>
-        </div>
-        <span className="recorder-format">浏览器原始录音</span>
+  return <section className={'audio-recorder' + (live ? ' is-recording' : '')} aria-label="回答录音">
+    <div className="recorder-bar">
+      {live ? <button type="button" className="button button-record-stop" onClick={stop}>
+        <Icon name="square" size={16} />停止录音
+      </button> : !(disabled && value) && <button type="button" className="button button-record"
+        onClick={() => void start()} disabled={disabled || capturing}>
+        <Icon name="mic" size={18} />
+        {status === 'processing' ? '处理中…' : status === 'requesting' ? '等待授权…' : value ? '重新录音' : '开始录音'}
+      </button>}
+      <div className="record-level" hidden={!live}>
+        <canvas ref={canvasRef} className="waveform" aria-label="实时波形" />
+        <meter aria-label="麦克风输入电平" min={0} max={100} value={level} />
       </div>
-      <div className="waveform-wrap">
-        <canvas ref={canvasRef} className="waveform" aria-label="由当前麦克风输入驱动的实时波形" />
-        {status !== 'recording' && <span className="waveform-placeholder">{status === 'recorded' ? '可使用下方播放器回听' : '开始录音后显示真实输入波形'}</span>}
-      </div>
-      <div className="level-row">
-        <span>输入电平</span>
-        <div className="level-track" role="meter" aria-label="麦克风输入电平" aria-valuemin={0} aria-valuemax={100} aria-valuenow={level}>
-          <span style={{ width: `${level}%` }} />
-        </div>
-        <output>{status === 'recording' ? `${level}%` : '—'}</output>
-      </div>
-      {error && <p className="inline-error" role="alert">{error}</p>}
-      <div className="recorder-actions">
-        {status !== 'recording' && status !== 'processing' && (
-          <button type="button" className="button button-record" onClick={() => void start()} disabled={disabled || status === 'requesting'}>
-            <Icon name="mic" size={18} />{status === 'recorded' ? '重新录音' : status === 'requesting' ? '等待授权…' : '开始录音'}
-          </button>
-        )}
-        {status === 'recording' && <button type="button" className="button button-record-stop" onClick={stop}><Icon name="square" size={16} />停止录音</button>}
-        {status === 'recorded' && value && <button type="button" className="button button-ghost-dark" onClick={reset} disabled={disabled}>移除录音</button>}
-      </div>
-      {value && status === 'recorded' && (
-        <div className="playback-block">
-          <label htmlFor="local-playback">回听本次回答</label>
-          <audio id="local-playback" controls preload="metadata" src={value.url}>当前浏览器不支持音频播放。</audio>
-        </div>
-      )}
-      <p className="recorder-disclosure">录音只通过本地 API 保存；自动转写需你主动生成，结果仍需回听修订。</p>
-    </section>
-  );
+      {live && <span className="recorder-time"><i />{formatDuration(elapsed)}</span>}
+      {!capturing && !value && <small>录音上限 10 分钟 · 转写上限 2 分钟</small>}
+      {!capturing && value && <>
+        <audio aria-label="回听本次回答" controls preload="metadata" src={value.url} />
+        {!disabled && <button type="button" className="icon-button" onClick={reset} title="移除录音" aria-label="移除录音"><Icon name="close" size={17} /></button>}
+      </>}
+    </div>
+    {error && <p className="inline-error" role="alert">{error}</p>}
+  </section>;
 }

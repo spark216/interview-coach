@@ -78,6 +78,72 @@ class RetestAPITests(unittest.TestCase):
         self.assertTrue(response.json()["review_resolved"])
         self.assertEqual(self.client.get("/api/dashboard").json()["review_count"], 0)
 
+    def test_attempt_history_is_local_paginated_and_explicit(self):
+        path = "/api/attempts"
+        denied = self.client.get(path, headers={"X-Interview-Token": "wrong"})
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(self.client.get(path, headers={"Host": "example.com"}).status_code, 403)
+        for query in ("scope=sessions", "limit=0", "limit=51", "offset=-1", "offset=2147483648"):
+            self.assertEqual(self.client.get(f"{path}?{query}").status_code, 422, query)
+        self.assertEqual(self.client.get(path).json(), {"items": [], "total": 0})
+
+        created = [self.practice(1) for _ in range(14)]
+        self.practice(2)
+        session = self.client.post("/api/sessions", json={"mode": "quick"}).json()
+        answer = self.client.post(f"/api/sessions/{session['id']}/answers", json={
+            "expected_revision": 0, "manual_transcript": "An example.", "self_score": 0,
+        }).json()["attempt"]
+        upload = self.client.post(
+            f"/api/attempts/{answer['id']}/audio", files={"file": ("sample.webm", WEBM_BYTES, "audio/webm")},
+        )
+        self.assertEqual(upload.status_code, 201)
+        response = self.client.get(path + "?scope=answers&limit=1")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.json()["total"], 16)
+        item, = response.json()["items"]
+        self.assertEqual(item["session_id"], session["id"])
+        self.assertTrue(item["has_audio"])
+        self.assertEqual(item["id"], answer["id"])
+        self.assertEqual(item["question_prompt"], session["current_question"]["prompt"])
+        self.assertEqual(set(item), {
+            "id", "session_id", "topic_id", "question_id", "manual_transcript", "self_score", "duration_ms",
+            "created_at", "has_audio", "review_resolved", "topic_title", "question_prompt", "expected_points",
+            "custom_prompt",
+        })
+        self.assertFalse(item["custom_prompt"])
+        single = self.client.get(path).json()
+        self.assertEqual(single["total"], 15)
+        self.assertEqual(len(single["items"]), 12)
+        self.assertTrue(all(row["session_id"] is None for row in single["items"]))
+        self.assertEqual(len(self.client.get("/api/dashboard").json()["reviews"]), 6)
+        review = path + "?scope=review"
+        page1 = self.client.get(review).json()
+        page2 = self.client.get(review + "&offset=12").json()
+        self.assertEqual(page1["total"], 15)
+        self.assertEqual([row["id"] for row in page1["items"] + page2["items"]],
+                         [answer["id"]] + [row["id"] for row in reversed(created)])
+        self.assertEqual(self.client.get(review + "&offset=15").json()["items"], [])
+        for resolved in (True, False):
+            self.client.post(f"/api/attempts/{answer['id']}/review", json={"resolved": resolved})
+            self.assertEqual(self.client.get(review).json()["total"], 15 - int(resolved))
+            self.assertEqual(self.client.get(path + "?scope=answers").json()["items"][0]["review_resolved"], resolved)
+
+    def test_active_session_outside_recent_preview(self):
+        active = self.client.post("/api/sessions", json={"mode": "standard"}).json()
+        for _ in range(4):
+            session = self.client.post("/api/sessions", json={"mode": "quick"}).json()
+            path = f"/api/sessions/{session['id']}"
+            for index in range(3):
+                saved = self.client.post(path + "/answers", json={"expected_revision": 2 * index, "self_score": 2})
+                self.assertEqual(saved.json()["session"]["answered_count"], index + 1)
+                self.client.post(path + "/advance", json={"expected_revision": 2 * index + 1})
+        dashboard = self.client.get("/api/dashboard").json()
+        self.assertEqual(dashboard["completed_sessions"], 4)
+        self.assertEqual(len(dashboard["recent_sessions"]), 4)
+        self.assertTrue(all(s["answered_count"] == 3 for s in dashboard["recent_sessions"]))
+        self.assertEqual(dashboard["active_session"]["id"], active["id"])
+        self.assertEqual(dashboard["active_session"]["answered_count"], 0)
+
     def test_audio_validation_and_model_unavailable(self):
         attempt = self.practice()
         response = self.client.post(
@@ -149,6 +215,13 @@ class RetestAPITests(unittest.TestCase):
             session = restarted.get(path).json()
             self.assertEqual(session["current_question"]["prompt"], follow_up["prompt"])
             self.assertEqual(session["project_follow_up"], follow_up)
+            saved = restarted.post(path + "/answers", json={"expected_revision": session["revision"], "self_score": 1})
+            self.assertEqual(saved.status_code, 201)
+            item = restarted.get("/api/attempts?scope=review").json()["items"][0]
+            self.assertTrue(item["custom_prompt"])
+            self.assertEqual(item["question_prompt"], follow_up["prompt"])
+            self.assertEqual(item["expected_points"], [])
+            self.assertTrue(restarted.get("/api/dashboard").json()["reviews"][0]["custom_prompt"])
 
     def test_audio_upload_retries_same_bytes_without_replacing_original(self):
         attempt = self.practice()

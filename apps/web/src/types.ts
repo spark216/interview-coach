@@ -6,6 +6,7 @@ export interface Profile {
 }
 
 export interface DashboardStats {
+  completedSessions: number | null;
   topicsCompleted: number | null;
   topicsTotal: number | null;
   dueReviews: number | null;
@@ -14,6 +15,8 @@ export interface DashboardStats {
 }
 
 export interface StudyTask {
+  customPrompt: boolean;
+  questionId: string;
   id: string;
   title: string;
   description: string;
@@ -39,6 +42,7 @@ export interface SessionSummary {
 }
 
 export interface DashboardData {
+  activeSession: SessionSummary | null;
   profile: Profile;
   stats: DashboardStats;
   primaryTask: StudyTask | null;
@@ -142,6 +146,9 @@ export interface ReportDimension {
 }
 
 export interface ReportItem {
+  customPrompt: boolean;
+  sessionId: string;
+  questionId: string;
   id: string;
   attemptId: string;
   topicId: string;

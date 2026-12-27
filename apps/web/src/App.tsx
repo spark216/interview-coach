@@ -1,7 +1,7 @@
-import { Route, Routes } from 'react-router-dom';
+import { createBrowserRouter, createRoutesFromElements, Route, RouterProvider } from 'react-router-dom';
 import { AppLayout } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
-import { TopicsPage } from './pages/TopicsPage';
+import { TopicsArea, TopicsPage } from './pages/TopicsPage';
 import { TopicDetailPage } from './pages/TopicDetailPage';
 import { SimulationPage } from './pages/SimulationPage';
 import { SessionPage } from './pages/SessionPage';
@@ -12,13 +12,14 @@ import { BenchmarksPage } from './pages/BenchmarksPage';
 import { NoiseLabPage } from './pages/NoiseLabPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
-export default function App() {
-  return (
-    <Routes>
+const router = createBrowserRouter(createRoutesFromElements(
+    <>
       <Route element={<AppLayout />}>
         <Route index element={<DashboardPage />} />
-        <Route path="topics" element={<TopicsPage />} />
-        <Route path="topics/:topicId" element={<TopicDetailPage />} />
+        <Route path="topics" element={<TopicsArea />}>
+          <Route index element={<TopicsPage />} />
+          <Route path=":topicId" element={<TopicDetailPage />} />
+        </Route>
         <Route path="simulation" element={<SimulationPage />} />
         <Route path="reviews" element={<ReviewsPage />} />
         <Route path="reviews/:sessionId" element={<ReviewDetailPage />} />
@@ -28,6 +29,9 @@ export default function App() {
         <Route path="*" element={<NotFoundPage />} />
       </Route>
       <Route path="sessions/:sessionId" element={<SessionPage />} />
-    </Routes>
-  );
+    </>
+));
+
+export default function App() {
+  return <RouterProvider router={router} />;
 }

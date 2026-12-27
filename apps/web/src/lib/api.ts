@@ -5,6 +5,9 @@ import {
   normalizeDashboard,
   normalizeModels,
   normalizeReport,
+  normalizeReportItem,
+  list,
+  optionalNumber,
   normalizeSession,
   normalizeSessionSummaries,
   normalizeTopic,
@@ -214,6 +217,11 @@ export const api = {
   },
   async runNoiseLab() {
     return request('/api/benchmarks/noise/run', { method: 'POST' });
+  },
+  async attempts(scope: 'practice' | 'review' | 'answers', offset: number, limit: number) {
+    const data = dict(await request(`/api/attempts?scope=${scope}&offset=${offset}&limit=${limit}`));
+    const items = list(data.items).map(normalizeReportItem);
+    return { items, total: optionalNumber(data.total) ?? items.length };
   },
   async dashboard() {
     return normalizeDashboard(await request('/api/dashboard'));
