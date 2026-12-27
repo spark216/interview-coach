@@ -14,7 +14,7 @@ from threading import Lock
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
-from .asr_dispatch import BoundedASRServer, QueueFull
+from .asr_dispatch import MAX_QUEUE_TIMEOUT_MS, QUEUE_TIMEOUT_HEADER, BoundedASRServer, QueueExpired, QueueFull
 from .asr_router import ASRRouter, ROUTER_VERSION
 from .asr_workers import build_workers
 from .common import ensure_local_path, read_jsonl, write_jsonl
@@ -146,6 +146,7 @@ def create_server(
                 self.respond(400, {"error": "invalid_local_segment_request"})
 
         def transcribe_wav(self) -> None:
+            received = time.perf_counter()
             if self.headers.get_content_type() not in {"audio/wav", "audio/x-wav"}:
                 return self.respond(415, {"error": "wav_content_type_required"})
             lengths = self.headers.get_all("Content-Length") or []
@@ -190,6 +191,15 @@ def create_server(
             if idle and idle != ["1"]:
                 return self.respond(400, {"error": "invalid_idle_requirement"})
 
+            budgets = self.headers.get_all(QUEUE_TIMEOUT_HEADER) or []
+            deadline = None
+            if budgets:
+                value = budgets[0]
+                if (len(budgets) != 1 or not 1 <= len(value) <= 10 or not value.isascii()
+                        or not value.isdecimal() or not 1 <= int(value) <= MAX_QUEUE_TIMEOUT_MS):
+                    return self.respond(400, {"error": "invalid_queue_timeout"})
+                deadline = received + int(value) / 1000
+
             def transcribe(wait_ms: float) -> tuple[dict, tuple[float, float]]:
                 inbox = ensure_local_path(router.root, ".runtime/asr_uploads")
                 inbox.mkdir(parents=True, exist_ok=True)
@@ -211,9 +221,11 @@ def create_server(
 
             try:
                 if isinstance(self.server, BoundedASRServer):
-                    result, timing = self.server.dispatch(transcribe, require_idle=bool(idle))
+                    result, timing = self.server.dispatch(transcribe, require_idle=bool(idle), deadline=deadline)
                 else:
                     result, timing = transcribe(0.0)
+            except QueueExpired:
+                return self.respond(504, {"error": "asr_queue_timeout"})
             except QueueFull:
                 return self.respond(429, {"error": "asr_busy"})
             except (TypeError, ValueError, EOFError, wave.Error):

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from interview_data_factory.asr_context_transport import CONTEXT_VERSION, context_wire_hash
+from interview_data_factory.asr_dispatch import QueueExpired
 from interview_data_factory.asr_service import create_server
 from scripts.asr_service_bench import benchmark, samples, summarize
 from services.api.model_adapters import ASRIntegrationError, LocalHTTPASRAdapter
@@ -70,17 +71,129 @@ class DispatchTests(unittest.TestCase):
         self.assertTrue(self.engine.entered.wait(3))
         return first
 
+    def wait_for_queue(self, size, server=None):
+        server = server or self.server
+        deadline = time.monotonic() + 3
+        while server.snapshot()["waiting"] != size and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertEqual(server.snapshot()["waiting"], size)
+
+    def test_expiry_releases_the_only_waiting_slot_before_the_running_call_finishes(self):
+        first = self.block_first()
+        response = self.post("expired", **{"X-ASR-Queue-Timeout-Ms": "40"})
+        self.assertEqual(response, (504, {"error": "asr_queue_timeout"}, None))
+        self.assertFalse(first.done())
+        health = self.adapter.probe()
+        self.assertEqual(health["queue"], {"active": 1, "waiting": 0, "max_waiting": 1,
+                                           "rejected": 0, "expired": 1})
+        self.assertNotIn("recent", health)
+        self.assertEqual(self.engine.calls, [("first", b"private-first")])
+        fresh = self.pool.submit(self.post, "fresh")
+        self.wait_for_queue(1)
+        self.engine.resume.set()
+        self.assertEqual([f.result(timeout=3)[0] for f in (first, fresh)], [200, 200])
+        self.assertEqual([name for name, _ in self.engine.calls], ["first", "fresh"])
+        self.assertEqual(self.adapter.probe()["recent"]["samples"], 2)
+        self.assertEqual(list((self.engine.root / ".runtime/asr_uploads").iterdir()), [])
+
+    def test_adapter_timeout_does_not_leave_an_orphaned_decode(self):
+        first = self.block_first()
+        with self.assertRaises(ASRIntegrationError) as error:
+            self.adapter._transcribe_wav(b"unused", "sample", "expired", .08)
+        self.assertEqual((error.exception.code, error.exception.retryable), ("asr_timeout", True))
+        deadline = time.monotonic() + 3
+        while not self.server.snapshot()["expired"] and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertEqual(self.server.snapshot()["expired"], 1)
+        self.wait_for_queue(0)
+        self.assertFalse(first.done())
+        self.engine.resume.set()
+        self.assertEqual(first.result(timeout=3)[0], 200)
+        self.assertEqual([name for name, _ in self.engine.calls], ["first"])
+
+    def test_expiry_after_start_does_not_abort_running_work(self):
+        with patch("interview_data_factory.asr_dispatch.perf_counter", return_value=2.) as clock:
+            def running(wait):
+                clock.return_value = 10.
+                return "complete"
+
+            self.assertEqual(self.server.dispatch(running, deadline=3.), "complete")
+            self.assertEqual(self.server.snapshot()["expired"], 0)
+
+    def test_worker_rechecks_budget_and_releases_ticket_if_submit_fails(self):
+        def unused(wait):
+            self.fail("expired job reached the model")
+
+        with patch("interview_data_factory.asr_dispatch.perf_counter", side_effect=[1., 1.1, 1.2]):
+            with self.assertRaises(QueueExpired):
+                self.server.dispatch(unused, deadline=1.2)
+        self.assertEqual(self.server.snapshot()["expired"], 1)
+        with patch.object(self.server._inference, "submit") as submit, self.assertRaises(QueueExpired):
+            self.server.dispatch(unused, deadline=0)
+        submit.assert_not_called()
+        with patch.object(self.server._inference, "submit", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.server.dispatch(unused)
+        self.assertEqual(self.server.snapshot()["active"], 0)
+        self.assertEqual(self.post("fresh")[0], 200)
+
+    def test_expiring_one_waiter_preserves_fifo_order_and_running_work(self):
+        order = []
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def active(_):
+            entered.set()
+            self.assertTrue(gate.wait(5))
+            order.append("first")
+
+        def enqueue(name):
+            return server.dispatch(lambda _: order.append(name))
+
+        with create_server(self.engine, 0, allow_path_requests=False, max_waiting=2) as server, \
+                ThreadPoolExecutor(max_workers=3) as clients:
+            first = clients.submit(server.dispatch, active, deadline=time.perf_counter() + 1)
+            try:
+                self.assertTrue(entered.wait(2))
+                second = clients.submit(enqueue, "second")
+                self.wait_for_queue(1, server)
+                with self.assertRaises(QueueExpired):
+                    server.dispatch(lambda _: order.append("stale"), deadline=time.perf_counter() + .03)
+                third = clients.submit(enqueue, "third")
+                self.wait_for_queue(2, server)
+            finally:
+                gate.set()
+            for result in (first, second, third):
+                result.result(timeout=3)
+            self.assertEqual(order, ["first", "second", "third"])
+            self.assertEqual(server.snapshot()["expired"], 1)
+
+    def test_invalid_and_duplicate_budgets_never_reach_the_model(self):
+        for value in ("", "0", "-1", "1.5", "nan", "2147483648", "1,2", "9" * 12):
+            with self.subTest(value=value):
+                self.assertEqual(self.post("bad", **{"X-ASR-Queue-Timeout-Ms": value})[0], 400)
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            conn.putrequest("POST", "/v1/transcribe/wav?segment_id=sample")
+            conn.putheader("Content-Type", "audio/wav")
+            conn.putheader("Content-Length", "1")
+            for _ in range(2):
+                conn.putheader("X-ASR-Queue-Timeout-Ms", "500")
+            conn.endheaders(b"x")
+            self.assertEqual(conn.getresponse().status, 400)
+        finally:
+            conn.close()
+        self.assertEqual(self.engine.calls, [])
+        self.assertEqual(self.server.snapshot()["expired"], 0)
+
     def test_busy_probe_is_live_and_overflow_does_not_reach_model(self):
         first = self.block_first()
         # The engine cannot finish until this test unblocks it. A health probe
         # that shares the inference queue would timeout here.
-        self.assertEqual(self.adapter.probe()["queue"], {"active": 1, "waiting": 0, "max_waiting": 1, "rejected": 0})
+        self.assertEqual(self.adapter.probe()["queue"], {"active": 1, "waiting": 0, "max_waiting": 1, "rejected": 0, "expired": 0})
         self.adapter._check_context_ready()
         second = self.pool.submit(self.post, "second")
-        deadline = time.monotonic() + 3
-        while self.server.snapshot()["waiting"] == 0 and time.monotonic() < deadline:
-            time.sleep(.005)
-        self.assertEqual(self.server.snapshot()["waiting"], 1)
+        self.wait_for_queue(1)
         self.assertEqual(self.post("third"), (429, {"error": "asr_busy"}, None))
         self.assertEqual(self.engine.calls, [("first", b"private-first")])
         self.assertEqual(self.adapter.probe()["queue"]["rejected"], 1)
@@ -93,7 +206,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(self.engine.threads), 1)
         self.assertEqual(list((self.engine.root / ".runtime/asr_uploads").iterdir()), [])
         health = self.adapter._health()
-        self.assertEqual(health["queue"], {"active": 0, "waiting": 0, "max_waiting": 1, "rejected": 1})
+        self.assertEqual(health["queue"], {"active": 0, "waiting": 0, "max_waiting": 1, "rejected": 1, "expired": 0})
         self.assertEqual(health["recent"]["samples"], 2)
         self.assertGreater(health["recent"]["queue_p95_ms"], 0)
         for key in ("private", "first", "second", "synthetic"):

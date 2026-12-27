@@ -15,6 +15,7 @@ from time import monotonic
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
+from interview_data_factory.asr_dispatch import MAX_QUEUE_TIMEOUT_MS, QUEUE_TIMEOUT_HEADER
 from interview_data_factory.asr_router import inspect_wav
 from interview_data_factory.common import sha256_file, utc_now
 from interview_data_factory.asr_context_transport import CONTEXT_VERSION, context_wire_hash, effective_context_hash, encode_context_header, validate_wire_context
@@ -141,7 +142,7 @@ def _upstream_error(status: int) -> ASRIntegrationError:
         return ASRIntegrationError("asr_invalid_segment", 400, "录音片段或参数不符合识别要求")
     if status == 403:
         return ASRIntegrationError("asr_loopback_rejected", 503, "本地识别服务拒绝了转发请求", True)
-    if status == 408:
+    if status in (408, 504):
         return ASRIntegrationError("asr_timeout", 504, "识别服务响应超时，可稍后重试", True)
     if status == 429:
         return ASRIntegrationError("asr_busy", 429, "本地识别任务已满，请稍后补转", True)
@@ -164,7 +165,11 @@ def _queue_snapshot(raw: Any) -> dict[str, int] | None:
     if (active not in (0, 1) or not 0 <= waiting <= limit <= 8 or (waiting and not active)
             or not 0 <= rejected < 2**31):
         return None
-    return {key: raw[key] for key in fields}
+    snapshot = {key: raw[key] for key in fields}
+    expired = raw.get("expired")
+    if type(expired) is int and 0 <= expired < 2**31:
+        snapshot["expired"] = expired
+    return snapshot
 
 
 class LocalHTTPASRAdapter:
@@ -351,8 +356,13 @@ class LocalHTTPASRAdapter:
         if end_ms is not None:
             metadata["end_ms"] = end_ms
         query = urlencode(metadata)
+        if not math.isfinite(timeout) or timeout < .001:
+            raise _upstream_error(504)
         connection = HTTPConnection(self.host, self.port, timeout=timeout)
-        headers = {"Content-Type": "audio/wav", "Content-Length": str(len(wav_bytes))}
+        # Segmented answers pass the remaining time for this particular clip.
+        budget_ms = int(min(timeout * 1000, MAX_QUEUE_TIMEOUT_MS))
+        headers = {"Content-Type": "audio/wav", "Content-Length": str(len(wav_bytes)),
+                   QUEUE_TIMEOUT_HEADER: str(budget_ms)}
         if require_idle:
             headers["X-ASR-Require-Idle"] = "1"
         if context is not None:

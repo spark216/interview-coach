@@ -30,6 +30,7 @@ export function ModelsPage() {
             <Badge tone={queue.active ? 'amber' : 'teal'}>{queue.active ? '正在转写' : '模型空闲'}</Badge>
             <span>等待 {queue.waiting} / {queue.limit}</span>
             <span>启动以来因忙拒绝 {queue.rejected} 次</span>
+            {queue.expired !== undefined && <span>排队超时 {queue.expired} 次</span>}
           </div>}
           {recent ? <>
             <p>最近 {recent.samples} 个音频片段，最多保留 100 次计时。转写耗时包含语音检测和术语对照，未计入上传、排队和转码。</p>

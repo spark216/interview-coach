@@ -53,6 +53,12 @@ class ModelAdapterTests(unittest.TestCase):
             self.assertEqual(probe["queue"]["waiting"], 1)
             self.assertEqual(probe["recent"]["queue_p95_ms"], 15)
             self.assertNotIn("hidden", str(probe))
+            self.assertNotIn("expired", probe["queue"])
+            with patch.dict(queue, {"expired": 2}):
+                self.assertEqual(adapter.probe()["queue"]["expired"], 2)
+            for bad in (True, -1, 2**31, "3", 1.5):
+                with self.subTest(bad=bad), patch.dict(queue, {"expired": bad}):
+                    self.assertNotIn("expired", adapter.probe()["queue"])
             for key, value in (("active", False), ("active", 0), ("waiting", 4), ("max_waiting", 9),
                                ("waiting", -1), ("rejected", 2**31), ("rejected", "2")):
                 with self.subTest(key=key, value=value), patch.dict(queue, {key: value}):

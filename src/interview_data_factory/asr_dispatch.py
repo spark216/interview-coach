@@ -4,23 +4,29 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from http.server import HTTPServer
 from socketserver import ThreadingMixIn
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Condition
 from time import perf_counter
 from typing import Callable, TypeVar
 
 
 T = TypeVar("T")
+QUEUE_TIMEOUT_HEADER = "X-ASR-Queue-Timeout-Ms"
+MAX_QUEUE_TIMEOUT_MS = 2**31 - 1
 
 
 class QueueFull(Exception):
     """The request was not submitted to the inference worker."""
 
 
+class QueueExpired(Exception):
+    """The caller ran out of time before inference started."""
+
+
 class BoundedASRServer(ThreadingMixIn, HTTPServer):
     """Read small requests concurrently. Never call the model concurrently.
 
-    Admission is atomic after reading a bounded request body. Work queued by
-    the executor cannot exceed one running request plus max_waiting. Extra
+    Admission is atomic after reading a bounded request body. The FIFO holds
+    at most one running request plus max_waiting other requests. Extra
     HTTP slots let a health check or a rejection complete during inference.
     """
 
@@ -32,9 +38,10 @@ class BoundedASRServer(ThreadingMixIn, HTTPServer):
         if type(max_waiting) is not int or not 0 <= max_waiting <= 8:
             raise ValueError("Expected zero to eight waiting slots")
         self._connections = BoundedSemaphore(max_waiting + 5)
-        self._admission = Lock()
+        self._admission = Condition()
+        self._tickets: list[object] = []
         self._capacity = max_waiting + 1
-        self._inflight = self._rejected = 0
+        self._expired = self._rejected = 0
         self._inference = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr-model")
         super().__init__(address, handler)
 
@@ -58,29 +65,45 @@ class BoundedASRServer(ThreadingMixIn, HTTPServer):
 
     def snapshot(self) -> dict[str, int]:
         with self._admission:
-            return {"active": int(self._inflight > 0), "waiting": max(0, self._inflight - 1),
-                    "max_waiting": self._capacity - 1, "rejected": self._rejected}
+            return {"active": int(bool(self._tickets)), "waiting": max(0, len(self._tickets) - 1),
+                    "max_waiting": self._capacity - 1, "rejected": self._rejected, "expired": self._expired}
 
-    def dispatch(self, work: Callable[[float], T], *, require_idle: bool = False) -> T:
+    def dispatch(self, work: Callable[[float], T], *, require_idle: bool = False,
+                 deadline: float | None = None) -> T:
+        """A deadline only limits waiting. Never interrupt a running model call."""
         def execute() -> T:
-            try:
-                return work((perf_counter() - entered) * 1000)
-            finally:
-                with self._admission:
-                    self._inflight -= 1
+            started = perf_counter()
+            # The worker might not have been scheduled immediately after admission.
+            if deadline is not None and started >= deadline:
+                raise QueueExpired
+            return work((started - entered) * 1000)
 
+        ticket = object()
         with self._admission:
-            if self._inflight >= self._capacity or (require_idle and self._inflight):
+            if len(self._tickets) >= self._capacity or (require_idle and self._tickets):
                 self._rejected = min(2**31 - 1, self._rejected + 1)
                 raise QueueFull
             entered = perf_counter()
-            self._inflight += 1
-            try:
-                future = self._inference.submit(execute)
-            except BaseException:
-                self._inflight -= 1
-                raise
-        return future.result()
+            self._tickets.append(ticket)
+
+        expired = False
+        try:
+            # Wait in the bounded HTTP handlers. Only the head is submitted to
+            # the executor, so timed-out requests cannot accumulate in its queue.
+            with self._admission:
+                remaining = None if deadline is None else max(0.0, deadline - perf_counter())
+                if remaining == 0 or not self._admission.wait_for(lambda: self._tickets[0] is ticket, remaining):
+                    raise QueueExpired
+            return self._inference.submit(execute).result()
+        except QueueExpired:
+            expired = True
+            raise
+        finally:
+            with self._admission:
+                self._tickets.remove(ticket)
+                if expired:
+                    self._expired = min(2**31 - 1, self._expired + 1)
+                self._admission.notify_all()
 
     def server_close(self):
         # Join HTTP handlers before stopping their shared inference worker.

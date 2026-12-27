@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 from interview_data_factory.asr_context_transport import context_wire_hash, encode_context_header
+from interview_data_factory.asr_dispatch import QUEUE_TIMEOUT_HEADER, QueueFull
 from interview_data_factory.asr_service import create_server
 from interview_data_factory.local_whisper import DEFAULT_MODEL_DIR, PRECISIONS, DecodeSettings, load_decoder, make_engine
 from scripts.asr_whisper_eval import load_jobs, wire
@@ -48,8 +49,10 @@ class ObservedEngine:
     def __init__(self, engine):
         self.root, self.workers, self.engine = engine.root, engine.workers, engine
         self.entered, self.finished = threading.Event(), threading.Event()
+        self.calls = []
 
     def transcribe(self, **kwargs):
+        self.calls.append(kwargs["request_id"])
         self.entered.set()
         try:
             return self.engine.transcribe(**kwargs)
@@ -70,12 +73,14 @@ def listening(engine: ObservedEngine, max_waiting: int | None):
             thread.join()
 
 
-def send(port, clip, index, barrier=None):
+def send(port, clip, index, barrier=None, *, timeout=120, queue_ms=None):
     wav, context = clip
     identifier = f"synthetic-{index}"
     path = f"/v1/transcribe/wav?segment_id={identifier}&request_id={identifier}"
     headers = {"Content-Type": "audio/wav", "X-ASR-Context": encode_context_header(context)}
-    conn = HTTPConnection("127.0.0.1", port, timeout=120)
+    if queue_ms is not None:
+        headers[QUEUE_TIMEOUT_HEADER] = str(queue_ms)
+    conn = HTTPConnection("127.0.0.1", port, timeout=timeout)
     if barrier:
         barrier.wait(timeout=10)
     started = time.perf_counter()
@@ -84,6 +89,10 @@ def send(port, clip, index, barrier=None):
         response = conn.getresponse()
         body = response.read(2 * 1024 * 1024 + 1)
         elapsed = (time.perf_counter() - started) * 1000
+        if response.status == 429 and json.loads(body) == {"error": "asr_busy"}:
+            raise QueueFull
+        if response.status == 504 and json.loads(body) == {"error": "asr_queue_timeout"}:
+            raise TimeoutError
         if response.status != 200 or len(body) > 2 * 1024 * 1024:
             raise RuntimeError("Expected successful transcription")
         data = json.loads(body)
@@ -166,6 +175,54 @@ def benchmark(engine, clips, rounds: int) -> dict:
                         for size, modes in groups.items()}}
 
 
+def expiry_benchmark(engine, clips, rounds):
+    """Compare the same bounded server with and without the waiting budget."""
+    monitor = ObservedEngine(engine)
+    results = {key: {"expired_decodes": 0, "fresh_success": 0} for key in ("no_budget", "budget")}
+    with listening(monitor, 1) as port, ThreadPoolExecutor(1) as clients:
+        adapter = LocalHTTPASRAdapter(f"http://127.0.0.1:{port}", engine.root)
+        references = {i: send(port, clips[i], i)[0] for i in (0, 2)}
+        for trial in range(rounds):
+            for mode in (("no_budget", "budget") if trial % 2 == 0 else ("budget", "no_budget")):
+                monitor.entered.clear()
+                monitor.finished.clear()
+                monitor.calls.clear()
+                first = clients.submit(send, port, clips[0], 0)
+                if not monitor.entered.wait(10):
+                    raise RuntimeError("First decode did not start")
+                try:
+                    send(port, clips[1], 1, timeout=.12, queue_ms=120 if mode == "budget" else None)
+                except TimeoutError:
+                    pass
+                else:
+                    raise RuntimeError("Expected a timeout. Use a longer first clip or a slower decoder.")
+                time.sleep(.08)
+                queue = adapter.probe().get("queue", {})
+                if monitor.finished.is_set() or queue.get("waiting") != int(mode == "no_budget"):
+                    raise RuntimeError("Expected a busy model and a known waiting slot before the third request")
+                try:
+                    fresh = send(port, clips[2], 2)[0]
+                except QueueFull:
+                    fresh = None
+                if first.result()[0] != references[0] or (fresh is not None and fresh != references[2]):
+                    raise RuntimeError("Transcription, status or selection changed")
+                # A disconnected client can leave a model call behind in the control arm.
+                until = time.monotonic() + 120
+                while adapter.probe()["queue"]["active"]:
+                    if time.monotonic() >= until:
+                        raise RuntimeError("Model did not drain")
+                    time.sleep(.05)
+                stale = monitor.calls.count("synthetic-1")
+                if (stale, fresh is not None) != (int(mode == "no_budget"), mode == "budget"):
+                    raise RuntimeError("Unexpected model calls after timeout")
+                results[mode]["expired_decodes"] += stale
+                results[mode]["fresh_success"] += int(fresh is not None)
+        queue = adapter.probe()["queue"]
+        if queue["expired"] != rounds or queue["rejected"] != rounds:
+            raise RuntimeError("Queue counters disagree with observed requests")
+    return {"max_waiting": 1, "client_timeout_ms": 120, "after_timeout_ms": 80, "results": results}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared", type=Path, required=True)
@@ -175,6 +232,7 @@ def main() -> None:
     parser.add_argument("--device", choices=PRECISIONS, default="cpu")
     parser.add_argument("--cpu-threads", type=int, default=4, help="CPU threads per decoder")
     parser.add_argument("--rounds", type=int, choices=range(1, 21), default=4)
+    parser.add_argument("--queue-expiry", action="store_true", help="Replay a timeout while one decode is running")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Use a new aggregate report path")
@@ -186,8 +244,10 @@ def main() -> None:
     decoder = load_decoder(args.model_dir, settings)
     load_ms = round((time.perf_counter() - started) * 1000, 2)
     with tempfile.TemporaryDirectory(prefix="asr-http-") as folder:
-        metrics = benchmark(make_engine(Path(folder), decoder), clips, args.rounds)
-    report = {"workload": "synthetic-loopback-v1", "rounds": args.rounds,
+        run = expiry_benchmark if args.queue_expiry else benchmark
+        metrics = run(make_engine(Path(folder), decoder), clips, args.rounds)
+    workload = "synthetic-queue-expiry-v1" if args.queue_expiry else "synthetic-loopback-v1"
+    report = {"workload": workload, "rounds": args.rounds,
               "settings": settings.describe(), "model_revision": decoder.revision,
               "load_ms": load_ms, "probe_timeout_ms": 1000, **metrics}
     args.output.parent.mkdir(parents=True, exist_ok=True)

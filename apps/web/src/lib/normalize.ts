@@ -325,8 +325,10 @@ export function normalizeModels(input: unknown): ModelStatus[] {
     const snapshot = dict(raw.queue);
     const [active, waiting, limit, rejected] = ['active', 'waiting', 'max_waiting', 'rejected']
       .map(key => optionalNumber(snapshot[key]));
+    const expired = typeof snapshot.expired === 'number' && Number.isInteger(snapshot.expired)
+      && snapshot.expired >= 0 && snapshot.expired < 2 ** 31 ? snapshot.expired : undefined;
     const queue = active !== null && waiting !== null && limit !== null && rejected !== null
-      ? { active, waiting, limit, rejected } : undefined;
+      ? { active, waiting, limit, rejected, expired } : undefined;
     const wait50 = optionalNumber(metrics.queue_p50_ms);
     const wait95 = optionalNumber(metrics.queue_p95_ms);
     const wait = queue && wait50 !== null && wait95 !== null ? { p50: wait50, p95: wait95 } : undefined;

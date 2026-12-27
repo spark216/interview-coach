@@ -190,6 +190,14 @@ class ContextAPITests(unittest.TestCase):
         self.assertEqual(self.draft("b" * 32).status_code, 409)
         self.assertEqual(FakeConnection.calls, [])
 
+    def test_segments_forward_only_the_remaining_time_to_the_model_queue(self):
+        with patch("services.api.model_adapters.monotonic", side_effect=[0., 1., 358.75]):
+            response = self.draft(audio=wav_bytes(31), url="/api/asr/draft?segmented=true")
+        self.assertEqual(response.status_code, 200, response.text)
+        budgets = [headers["X-ASR-Queue-Timeout-Ms"] for method, _, headers in FakeConnection.calls
+                   if method == "POST"]
+        self.assertEqual(budgets, ["359000", "1250"])
+
     def test_long_answer_and_segment_retry_keep_exact_context(self):
         preview = self.preview()
         audio = wav_bytes(31)
