@@ -2,7 +2,7 @@
 
 这份指南适用于 GitHub 源码和单独导出的工作台 ZIP。所有命令都在含有 `apps`、`services`、`scripts` 的根目录中运行，示例使用 Windows PowerShell。
 
-[打字体验](#start) · [本机转写](#local-asr) · [双引擎](#dual-asr) · [模型追问](#agent-model) · [记录与端口](#runtime) · [排错](#troubleshooting)
+[打字体验](#start) · [本机转写](#local-asr) · [双引擎](#dual-asr) · [复现视频](#walkthrough) · [模型追问](#agent-model) · [记录与端口](#runtime) · [排错](#troubleshooting)
 
 <a id="start"></a>
 
@@ -87,6 +87,47 @@ npm.cmd run dev:dual-cpu --prefix apps/web
 点「用所选模型重转」，等新草稿生成后展开「对比」。这段英文合成录音中，两份草稿都保留了 Docker。点「使用草稿并修订」，核对文字后再自评和保存。
 
 ![同一段英文合成录音在 Whisper 与 SenseVoice 下的两份转写，上方是可填入回答框的当前草稿](screenshots/dual-asr.png)
+
+<a id="walkthrough"></a>
+
+## 在同一场模拟里用本机转写和规则追问
+
+[观看操作演示](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4)。想跟着视频练习，需要让 API 同时连接本机 SenseVoice 和内置追问规则。开头的 `dev:agent-fixture` 只提供固定转写，不能与 `--local-asr` 一起使用。
+
+完成[首次安装](#start)，准备好 [FFmpeg](#local-asr) 和[上节的 SenseVoice 模型与依赖](#dual-asr)。这里仅启用视频用到的 SenseVoice，可以跳过 Whisper 权重下载。先停掉已有服务，在项目根目录打开三个新的 PowerShell 窗口，依次执行以下命令。
+
+**窗口 1 · 启动 SenseVoice**
+
+按上节的默认路径放好模型。看到 `ready` 后保留这个窗口。
+
+```powershell
+.\.workbench-venv\Scripts\python.exe -I -B scripts/asr_sensevoice_service.py --port 8770 --runtime-dir .runtime/retest_video/sensevoice
+```
+
+**窗口 2 · 启动 API 和模拟追问**
+
+确保这个窗口能运行 `ffmpeg -version`，或在这里设置 `$env:FFMPEG`。API 首次启动时会在独立的运行目录生成本机访问令牌。
+
+```powershell
+$env:INTERVIEW_RUNTIME_DIR = '.runtime/retest_video'
+$env:RETEST_CONTENT_PROFILE = 'demo'
+$env:RETEST_AGENT_FIXTURE = '1'
+$env:RETEST_SENSEVOICE_URL = 'http://127.0.0.1:8770'
+.\.workbench-venv\Scripts\python.exe -I -B services/api/run.py --port 8767
+```
+
+**窗口 3 · 启动网页**
+
+等窗口 2 显示服务已在 8767 端口运行。网页代理会用下面的命令读取令牌，无需复制或公开它。
+
+```powershell
+$env:INTERVIEW_API_TOKEN = (Get-Content -Raw .runtime/retest_video/api-token).Trim()
+npm.cmd run dev:web --prefix apps/web
+```
+
+打开[练习台](http://127.0.0.1:5173)，点「选择模式 → 开始标准模拟」。第 7 题试着说「我负责实现了笔记检索，用固定查询验证排序。」停止录音后，选 SenseVoice 生成转写，核对文字、自评并保存。点「使用模拟证据追问」进入第 8 题。复盘时选第 8 题看引用，选第 7 题回听。
+
+结束后在三个窗口各按一次 `Ctrl+C`，再关闭窗口。下次按同样步骤启动，就能在「练习记录」里看到这场模拟。
 
 <a id="agent-model"></a>
 

@@ -1,14 +1,20 @@
 # 聆析 Lingxi · 本地面试练习与语音复盘
 
+[![点击观看聆析标准模拟全流程，从开始练习、录音转写到项目追问和逐题复盘](docs/demo/lingxi-walkthrough.png)](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4)
+
+**[播放演示 · 1 分 25 秒](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4)** · [下载 MP4 · 1080p](https://raw.githubusercontent.com/spark216/interview-coach/main/docs/demo/lingxi-walkthrough.mp4) · [仓库内视频](docs/demo/lingxi-walkthrough.mp4) · [复现视频配置](docs/quick-start.md#walkthrough)
+
+[00:00 开始练习](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4#t=0) · [00:18 录音作答](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4#t=18) · [00:28 转写与修订](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4#t=28.5) · [00:43 项目追问](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4#t=43.35) · [01:01 逐题复盘](https://cdn.jsdelivr.net/gh/spark216/interview-coach@main/docs/demo/lingxi-walkthrough.mp4#t=61.25)
+
+视频用一场 8 题标准模拟演示完整流程。第 7 题用合成语音回答，由本机 SenseVoice 转写。第 8 题用内置规则引用刚才的回答发起追问。复盘时，可以回听录音，核对修订后的文字和追问依据。
+
+## 聆析能做什么
+
 聆析让你在浏览器里练习技术面试。可以单独练一道题，也可以从英文自我介绍一路答到项目追问。答完后，把自己的录音、确认过的文字和作答提纲放在一起看，挑出下一次要重练的题。
 
 公开版带有 [6 个主题、11 道合成题](services/api/seed/demo.json)。**装好 Python 和 Node.js，打字就能完成一场模拟。** 想把口述转成文字，可以再接入本机 Whisper 或 SenseVoice。复盘分数由你自己给出。
 
 [首次启动](#首次启动) · [练一道题](#练一道题) · [体验项目追问](#体验项目追问) · [用自己的录音转写](#用自己的录音转写) · [配置与排错](docs/quick-start.md)
-
-![聆析练习台。左侧是练习和语音工具，右侧显示快速练习、进度和六个专项主题](docs/screenshots/dashboard.png)
-
-点「开始练习」直接答 3 题。想体验项目追问，点旁边的「选择模式」，再选「标准模拟」。下面的截图来自公开版，使用合成题目和示例回答。
 
 ## 首次启动
 
@@ -27,6 +33,10 @@ npm.cmd run dev:agent-fixture --prefix apps/web
 等终端显示「聆析 Lingxi」，打开 **[http://127.0.0.1:5173](http://127.0.0.1:5173)**。看到「练习台」就可以开始了。启动脚本会找到上面的虚拟环境，并启动网页、API 和演示服务。按 `Ctrl+C` 停止，下次在项目根目录执行最后一行即可。
 
 > 演示模式用规则模拟项目追问，用提示音测试播放。打字、录音和回听都无需 FFmpeg。点「生成转写」时需要 FFmpeg，演示服务返回的是固定示例，内容与口述无关。
+
+点「开始练习」直接答 3 题。想体验项目追问，点旁边的「选择模式」，再选「标准模拟」。下面的截图来自公开版，使用合成题目和示例回答。
+
+![聆析练习台。左侧是练习和语音工具，右侧显示快速练习、进度和六个专项主题](docs/screenshots/dashboard.png)
 
 ## 练一道题
 
