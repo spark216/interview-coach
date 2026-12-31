@@ -73,11 +73,25 @@ def _times(rows: list[dict]) -> dict:
             **{key: sum(row[key] for row in rows) if all(key in row for row in rows) else None for key in COUNTERS}}
 
 
-def compare(before: Path, after: Path, *, vary_cpu_threads: bool = False) -> dict:
+def compare(before: Path, after: Path, *, vary_cpu_threads: bool = False,
+            vary_audio_frontend: bool = False) -> dict:
+    if vary_cpu_threads and vary_audio_frontend:
+        raise ValueError("Vary only one factor at a time")
     base, left = _read(before)
     trial, right = _read(after)
     configs = [dict(r["config"]) for r in (base, trial)]
-    # Older runs always used four threads. Keep the two experiments independent.
+    # Runs before audio_frontend used scalar RMS and whole-clip VAD.
+    frontends = [config.pop("audio_frontend", "reference") for config in configs]
+    for frontend, config in zip(frontends, configs):
+        if frontend not in ("reference", "vectorized", "prefix"):
+            raise ValueError("Invalid audio frontend")
+        if vary_audio_frontend:
+            expected = "silero_prefix_v1" if frontend == "prefix" else "silero_whole_clip_v1"
+            if config.get("speech_gate") is not True or config.pop("gate", None) != expected:
+                raise ValueError("Inconsistent speech gate")
+    if not vary_audio_frontend and frontends[0] != frontends[1]:
+        raise ValueError("Use --vary-audio-frontend to compare audio frontends")
+    # Older runs always used four threads. Keep the experiments independent.
     threads = [config.pop("cpu_threads", 4) for config in configs]
     if any(type(n) is not int or not 1 <= n <= 64 for n in threads):
         raise ValueError("Invalid CPU thread count")
@@ -87,9 +101,10 @@ def compare(before: Path, after: Path, *, vary_cpu_threads: bool = False) -> dic
     else:
         if threads[0] != threads[1]:
             raise ValueError("Use --vary-cpu-threads to compare CPU thread counts")
-        for config in configs:
-            for key in REUSE:
-                config.pop(key, None)
+        if not vary_audio_frontend:
+            for config in configs:
+                for key in REUSE:
+                    config.pop(key, None)
     if configs[0] != configs[1] or base["seed"] != trial["seed"]:
         raise ValueError("Compare the same decoding options and shuffle seed")
     if left.keys() != right.keys():
@@ -106,6 +121,7 @@ def compare(before: Path, after: Path, *, vary_cpu_threads: bool = False) -> dic
                           1 - b["total_s"] / a["total_s"] if a["total_s"] else None}
     return {"pairs": len(left), "different_outputs": different, "failed_pairs": failed,
             "outputs_match": different == 0 and failed == 0,
+            "before_audio_frontend": frontends[0], "after_audio_frontend": frontends[1],
             "before_cpu_threads": threads[0], "after_cpu_threads": threads[1],
             "before_reuse": {k: base["config"].get(k, False) for k in REUSE},
             "after_reuse": {k: trial["config"].get(k, False) for k in REUSE}, "arms": breakdown}
@@ -115,11 +131,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
-    parser.add_argument("--vary-cpu-threads", action="store_true",
+    factor = parser.add_mutually_exclusive_group()
+    factor.add_argument("--vary-cpu-threads", action="store_true",
                         help="Allow CPU thread counts to differ and require identical reuse options")
+    factor.add_argument("--vary-audio-frontend", action="store_true",
+                        help="Only vary PCM inspection and speech detection, keeping reuse fixed")
     opts = parser.parse_args()
     try:
-        result = compare(opts.before, opts.after, vary_cpu_threads=opts.vary_cpu_threads)
+        result = compare(opts.before, opts.after, vary_cpu_threads=opts.vary_cpu_threads,
+                         vary_audio_frontend=opts.vary_audio_frontend)
     except (KeyError, ValueError, OSError, TypeError, OverflowError):
         parser.error("Invalid run, incomplete predictions or incompatible configurations")
     print(json.dumps(result, allow_nan=False, indent=2))

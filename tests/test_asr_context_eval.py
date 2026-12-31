@@ -2,6 +2,7 @@ import copy
 import json
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -172,6 +173,39 @@ class ASRContextEvaluationTests(unittest.TestCase):
         self.assertEqual(grounded["term_occurrence_recall"], 1)
         self.assertAlmostEqual(result["comparisons"][0]["mixed_TER_delta"], -.5)
         self.assertEqual(result["comparisons"][0]["source_clusters"], 2)
+
+    def test_term_precision_penalizes_repetitions_and_unspoken_words(self):
+        rows = copy.deepcopy(self.predictions)
+        rows[1]["text"] += " LoRA"
+        rows[5].update(text="Cassandra", status="ok")
+        report = self.score(rows)
+        grounded = next(r["overall"] for r in report["results"] if r["arm"] == "grounded")
+        self.assertEqual(grounded["predicted_term_occurrences"], 4)
+        self.assertEqual(grounded["term_occurrence_precision"], .5)
+        self.assertEqual(grounded["term_occurrence_recall"], 1)
+        self.assertAlmostEqual(grounded["term_occurrence_f1"], 2/3)
+        self.assertEqual(grounded["unspoken_term_case_insertions"], 1)
+        self.assertEqual(grounded["token_insertions"], 2)
+        self.assertEqual(grounded["token_deletions"] + grounded["token_substitutions"], 0)
+        deltas = report["comparisons"][0]["paired_deltas"]
+        self.assertEqual(deltas["term_recall"]["ci95"], [1, 1])
+        self.assertEqual(deltas["unspoken_insertion"]["delta"], 0)
+        self.assertEqual(deltas["mixed_TER"]["valid_draws"], 40)
+
+    def test_undefined_term_denominators_are_not_perfect_scores(self):
+        report = self.score()
+        grounded = next(r for r in report["results"] if r["arm"] == "grounded")
+        silent = grounded["by"]["language"]["none"]
+        for metric in ("term_occurrence_precision", "term_occurrence_recall", "term_occurrence_f1"):
+            self.assertIsNone(silent[metric])
+
+    @unittest.skipUnless(find_spec("jiwer"), "optional independent ASR scorer")
+    def test_jiwer_crosscheck_includes_non_speech_and_rejects_distance_drift(self):
+        report = self.score(verify_jiwer=True)
+        self.assertEqual(report["independent_alignment"]["verified_predictions"], len(self.predictions))
+        with patch("scripts.asr_context_eval.edit_counts", return_value=(0, 0, 0)):
+            with self.assertRaisesRegex(ValueError, "Independent alignment"):
+                self.score(verify_jiwer=True)
 
     def test_missing_or_duplicate_pairs_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "Incomplete paired"):

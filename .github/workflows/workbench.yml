@@ -28,12 +28,14 @@ jobs:
           python -X utf8 -B run_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -B scripts/asr_api_demo.py --fixtures
-      - name: Check noise replay numerics on synthetic windows
+      - name: Check vectorized audio, synthetic alignments and noise replay
         working-directory: .artifacts/workbench
         run: |
-          python -m pip install --only-binary=:all: -c services/api/requirements.noise.txt numpy onnxruntime
+          python -m pip install --only-binary=:all: -c services/api/requirements.noise.txt numpy onnxruntime jiwer==4.0.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PYTHONPATH = (Resolve-Path src).Path
+          python -X utf8 -B -m unittest tests.test_asr_router.RouterTests.test_rms_exact_at_full_scale_on_long_and_odd_inputs tests.test_asr_context_eval -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -X utf8 -B -m unittest discover -s tests -p test_noise_math.py -v
       - name: Install and build Web app
         working-directory: .artifacts/workbench

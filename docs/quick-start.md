@@ -62,6 +62,13 @@ npm.cmd run dev:local-asr --prefix apps/web
 - **长回答**　单次录音上限 10 分钟，上传上限 20 MiB。超过 30 秒的录音会分段转写，最多支持 120 秒。补转失败片段时沿用原术语。更换术语后需生成完整草稿。
 - **推理设备**　`dev:local-asr` 默认用 CPU INT8，默认 4 个解码线程，可通过 `RETEST_WHISPER_CPU_THREADS` 调整。已准备好 [GPU 运行环境](https://github.com/SYSTRAN/faster-whisper#gpu) 时，将启动脚本改为 `dev:gpu-asr`，使用 CUDA FP16。双遍解码默认在 GPU 上复用前端和编码器结果，CPU 默认关闭复用。
 
+### 复测语音识别与推理性能
+
+- [普通话推理性能](36-asr-performance.md#fleurs)使用 Google FLEURS 的 945 条录音，逐条对比原流程、向量化和语音预检，导出每轮的字错率、P95、RTF 和置信区间。
+- [中英混读术语](35-local-whisper.md#paired-scoring)在合成样例上统计术语精确率、召回率、F1 和误插入。可选用 JiWER 逐句核对编辑距离。
+
+两类报告都可在「语音评测 → 导入本地报告」中打开。文件只在当前页面解析，离开页面后清除。请保留测试条件和样本量，不要把合成测试成绩当作真人口语准确率。
+
 <a id="dual-asr"></a>
 
 ## 用同一段录音比较 SenseVoice 和 Whisper

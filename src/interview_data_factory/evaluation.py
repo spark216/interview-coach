@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -38,6 +40,57 @@ def sequence_levenshtein(left: list[str], right: list[str]) -> int:
             current.append(min(current[-1] + 1, previous[right_index] + 1, previous[right_index - 1] + (left_token != right_token)))
         previous = current
     return previous[-1]
+
+
+def edit_counts(reference: list[str], hypothesis: list[str]) -> tuple[int, int, int]:
+    """Unit-cost alignment, returning substitutions, deletions and insertions.
+
+    Equal-cost paths prefer diagonal, then deletion, then insertion. Keep just
+    two rows so that splitting the error rate into causes needs no traceback.
+    """
+    previous = [(j, 0, 0, j) for j in range(len(hypothesis) + 1)]
+    for i, ref in enumerate(reference, 1):
+        current = [(i, 0, i, 0)]
+        for j, hyp in enumerate(hypothesis, 1):
+            distance, subs, dels, ins = previous[j - 1]
+            cost = int(ref != hyp)
+            best = (distance + cost, subs + cost, dels, ins)
+            distance, subs, dels, ins = previous[j]
+            if distance + 1 < best[0]:
+                best = (distance + 1, subs, dels + 1, ins)
+            distance, subs, dels, ins = current[-1]
+            if distance + 1 < best[0]:
+                best = (distance + 1, subs, dels, ins + 1)
+            current.append(best)
+        previous = current
+    return previous[-1][1:]
+
+
+def cluster_ratio_interval(groups: list[tuple[float, float]], draws: int, seed: int) -> tuple[list[float] | None, int]:
+    """Percentile 95% CI for a ratio of totals, resampling whole clusters.
+
+    For paired differences with a common denominator, pass the difference
+    of the numerators for each cluster. Never resample the arms separately.
+    """
+    if type(draws) is not int or not 0 <= draws <= 100_000:
+        raise ValueError("Invalid bootstrap count")
+    if any(not math.isfinite(n) or not math.isfinite(d) or d < 0 for n, d in groups):
+        raise ValueError("Invalid cluster totals")
+    if len(groups) < 2 or not draws:
+        return None, 0
+    rng = random.Random(seed)
+    values = []
+    for _ in range(draws):
+        numerator = denominator = 0
+        for a, b in rng.choices(groups, k=len(groups)):
+            numerator += a
+            denominator += b
+        if denominator:
+            values.append(numerator / denominator)
+    if not values:
+        return None, 0
+    values.sort()
+    return [values[math.ceil(q * len(values)) - 1] for q in (.025, .975)], len(values)
 
 
 def create_baseline_dataset(root: Path, ffmpeg: str, per_video: int = 8) -> dict[str, Any]:

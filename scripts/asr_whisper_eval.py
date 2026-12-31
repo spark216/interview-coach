@@ -22,9 +22,9 @@ from interview_data_factory.asr_router import inspect_wav
 from interview_data_factory.common import ensure_local_path, sha256_file
 from interview_data_factory.context_guard import VERSION as GUARD_VERSION
 from interview_data_factory.local_whisper import (
-    DEFAULT_MODEL_DIR, PRECISIONS, DecodeSettings, has_speech, load_decoder, make_engine,
+    AUDIO_FRONTENDS, DEFAULT_MODEL_DIR, PRECISIONS, DecodeSettings, load_decoder, make_engine,
 )
-from scripts.asr_context_eval import AVAILABLE_ARMS, read_jsonl, stable_hash, write_json
+from scripts.asr_context_eval import AVAILABLE_ARMS, read_jsonl, stable_hash, verified_manifest, write_json
 
 REQUEST_FIELDS = {
     "context_id", "arm", "hotwords", "whisper_prompt", "profile_hash", "compiler_version",
@@ -46,10 +46,7 @@ def wire(row: dict) -> dict | None:
 
 def load_jobs(prepared: Path, bound: Path) -> list[tuple[dict, dict, Path]]:
     """Only consume the request, integrity and audio files. Never read answers."""
-    audit = json.loads((bound / "audio_audit.json").read_text(encoding="utf-8"))
-    if (sha256_file(bound / "audio_manifest.jsonl") != audit["audio_manifest_sha256"]
-            or sha256_file(prepared / "protocol.json") != audit["prepared_protocol_sha256"]):
-        raise ValueError("Audio manifest or frozen protocol changed")
+    manifest = verified_manifest(bound / "audio_manifest.jsonl", prepared)
     protocol = json.loads((prepared / "protocol.json").read_text(encoding="utf-8"))
     arms = protocol["arms"]
     if ("baseline" not in arms or len(arms) != len(set(arms)) or not set(arms) <= set(AVAILABLE_ARMS)
@@ -68,7 +65,7 @@ def load_jobs(prepared: Path, bound: Path) -> list[tuple[dict, dict, Path]]:
         approved[row["context_hash"]] = row
 
     clips = {}
-    for entry in read_jsonl(bound / "audio_manifest.jsonl"):
+    for entry in manifest:
         case = entry["case_id"]
         if (entry["split"] != "synthetic_dev" or entry["reference_case_id"] != case
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", case) or case in clips
@@ -106,8 +103,8 @@ def run_job(job: tuple[dict, dict, Path], engine, *, policy: str, settings_hash:
             decision = result["context_decision"]
             counts.update({key: result[key] for key in counts if key in result})
         elif policy == "direct":
-            info = inspect_wav(path)
-            if info["rms"] == 0 or (decoder.settings.speech_gate and not has_speech(path)):
+            info = engine.wav_inspector(path)
+            if info["rms"] == 0 or (engine.speech_gate is not None and not engine.speech_gate(path)):
                 status, text, decision = "silence", "", "silence_gate"
             else:
                 with decoder.encoder.scope() as stats:
@@ -139,6 +136,7 @@ def main() -> None:
     parser.add_argument("--cpu-threads", type=int, default=4, help="CPU threads per decoder")
     parser.add_argument("--policy", choices=("direct", "guarded"), default="guarded")
     parser.add_argument("--no-speech-gate", action="store_true")
+    parser.add_argument("--audio-frontend", choices=AUDIO_FRONTENDS, default="prefix")
     parser.add_argument("--reuse-encoder", action="store_true", help="Reuse byte-identical Mel windows per request")
     parser.add_argument("--reuse-frontend", action="store_true", help="Also reuse default features and language detection")
     parser.add_argument("--seed", type=int, default=20261209)
@@ -148,7 +146,7 @@ def main() -> None:
     jobs = load_jobs(args.prepared, args.bound)
     settings = DecodeSettings(args.device, args.precision or PRECISIONS[args.device][0],
                               args.beam_size, not args.no_speech_gate, args.reuse_encoder or args.reuse_frontend,
-                              args.reuse_frontend, cpu_threads=args.cpu_threads)
+                              args.reuse_frontend, cpu_threads=args.cpu_threads, audio_frontend=args.audio_frontend)
     decoder = load_decoder(args.model_dir, settings)
     engine = make_engine(args.bound, decoder)
     config = {**settings.describe(), "language": "auto", "policy": args.policy,

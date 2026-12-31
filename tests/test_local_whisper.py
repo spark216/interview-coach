@@ -12,7 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from interview_data_factory.local_whisper import (
-    DecodeSettings, FasterWhisperDecoder, RequestEncoder, ScopedFeatures, load_decoder, make_engine, snapshot_revision,
+    DecodeSettings, FasterWhisperDecoder, RequestEncoder, ScopedFeatures, has_speech, load_decoder,
+    make_engine, snapshot_revision,
 )
 from scripts.asr_context_audio import bind_audio, sha
 from scripts.asr_context_eval import prepare, read_jsonl, stable_hash, write_json, write_jsonl
@@ -117,6 +118,48 @@ class RequestEncoderTests(unittest.TestCase):
         self.assertEqual(state.frontend, {})
         with self.assertRaises(ValueError):
             DecodeSettings(reuse_frontend=True)
+
+
+class SpeechProbeTests(unittest.TestCase):
+    class Scores(list):
+        @property
+        def shape(self):
+            return (len(self),)
+
+    def run_gate(self, scores, *, full, seconds=4, probe=True, version="1.2.1"):
+        audio = bytearray(b"X" * (seconds * 16000))
+        def predict(prefix):
+            self.assertEqual(len(prefix), 49 * 512)
+            prefix[-64:] = bytes(64)  # Simulate Silero's in-place context update.
+            if isinstance(scores, Exception):
+                raise scores
+            return self.Scores(scores)
+        model = MagicMock(side_effect=predict)
+        detector = MagicMock(return_value=[{}] if full else [])
+        vad = SimpleNamespace(get_vad_model=lambda: model, get_speech_timestamps=detector,
+                              VadOptions=MagicMock(return_value="original"))
+        module = SimpleNamespace(vad=vad, __version__=version)
+        with patch.dict("sys.modules", faster_whisper=module), patch(
+                "interview_data_factory.local_whisper.read_pcm", return_value=audio):
+            result = has_speech(Path("synthetic.wav"), probe=probe)
+        self.assertEqual(audio, bytearray(b"X" * (seconds * 16000)))
+        if detector.called:
+            detector.assert_called_once_with(audio, "original")
+            vad.VadOptions.assert_called_once_with(min_speech_duration_ms=100)
+        return result, model.call_count, detector.call_count
+
+    def test_only_sustained_evidence_accepts_a_prefix(self):
+        self.assertEqual(self.run_gate([0]*43 + [.9]*5 + [0], full=True), (True, 1, 0))
+        for scores in ([0]*44 + [.9]*5, [.9]*4 + [0] + [.9]*4 + [0]*40,
+                       [.84]*49, [0]*49, [float("nan")]*49, [1]*48, RuntimeError("probe")):
+            for full in (True, False):
+                self.assertEqual(self.run_gate(scores, full=full), (full, 1, 1))
+
+    def test_short_clips_other_runtimes_and_reference_gate_bypass_probe(self):
+        for options in ({"seconds": 3}, {"version": "other"}, {"probe": False}):
+            self.assertEqual(self.run_gate([1]*49, full=False, **options), (False, 0, 1))
+        with self.assertRaises(ValueError):
+            DecodeSettings(audio_frontend="other")
 
 
 class LocalWhisperTests(unittest.TestCase):
@@ -303,6 +346,27 @@ class PairedRunTests(unittest.TestCase):
         write_jsonl(self.right / 'predictions.jsonl', self.rows)
         with self.assertRaisesRegex(ValueError, 'decoding options'):
             compare(self.left, self.right)
+
+    def test_frontend_comparison_keeps_reuse_fixed_and_checks_gate(self):
+        def update(folder, **options):
+            path = folder / "run.json"
+            report = json.loads(path.read_text("utf-8"))
+            report["config"].update(options)
+            report["decoding_hash"] = stable_hash(report["config"])
+            write_json(path, report)
+            write_jsonl(folder / "predictions.jsonl",
+                        [dict(r, decoding_hash=report["decoding_hash"]) for r in self.rows])
+        update(self.left, speech_gate=True, gate="silero_whole_clip_v1")
+        update(self.right, speech_gate=True, gate="silero_prefix_v1", audio_frontend="prefix")
+        with self.assertRaisesRegex(ValueError, "vary-audio-frontend"):
+            compare(self.left, self.right)
+        with self.assertRaisesRegex(ValueError, "decoding options"):
+            compare(self.left, self.right, vary_audio_frontend=True)
+        update(self.right, reuse_encoder=False)
+        self.assertTrue(compare(self.left, self.right, vary_audio_frontend=True)["outputs_match"])
+        update(self.right, gate="silero_whole_clip_v1")
+        with self.assertRaisesRegex(ValueError, "speech gate"):
+            compare(self.left, self.right, vary_audio_frontend=True)
 
 
 class FrozenJobsTests(unittest.TestCase):

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from interview_data_factory.asr_service import create_server
 from interview_data_factory.local_sensevoice import ENGINE_VERSION, SenseVoiceDecoder, load_decoder, make_engine
-from scripts.asr_fleurs_eval import evaluate, normalize, samples
+from scripts.asr_fleurs_eval import _orders, evaluate, normalize, paired_frontends, samples
 from services.api.main import create_app
 from services.api.model_adapters import ASRIntegrationError, LocalHTTPASRAdapter, ModelRegistry
 from services.api.settings import Settings
@@ -76,6 +76,43 @@ class SenseVoiceTests(unittest.TestCase):
 
 
 class SpeechEvaluationTests(unittest.TestCase):
+    def test_balanced_orders_are_repeatable_within_each_block(self):
+        orders = _orders(41)
+        repeated = _orders(41)
+        for _ in range(2):
+            block = [next(orders) for _ in range(6)]
+            self.assertEqual(block, [next(repeated) for _ in range(6)])
+            self.assertEqual(len(set(block)), 6)
+            self.assertTrue(all(set(order) == {"reference", "vectorized", "prefix"} for order in block))
+
+    def test_paired_reports_cluster_sentences_keep_failures_and_never_export_text(self):
+        def result(text, status="ok"):
+            return dict(text=text, status=status, raw_text=text, context_decision="test",
+                        language_guess="zh", rms=.2, audio_sha256="private_digest")
+        engines = {name: Mock() for name in ("reference", "vectorized", "prefix")}
+        for name, engine in engines.items():
+            engine.transcribe.side_effect = [
+                result("warmup"), result("ONE"), result("one" if name == "prefix" else "ONE"),
+                result("", "failed") if name == "prefix" else result("two")]
+        with tempfile.TemporaryDirectory() as tmp:
+            data = [("one", tone()), ("ONE!", tone()), ("two", tone())]
+            report = paired_frontends(engines, data, Path(tmp), SimpleNamespace(convert=lambda s: s),
+                                      seed=41, draws=50)
+        self.assertEqual((report["samples"], report["sentence_clusters"], report["reference_chars"]), (3, 2, 9))
+        self.assertFalse(report["outputs_match"])
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["complete"])
+        trial = report["arms"]["prefix"]
+        self.assertEqual((trial["with_failed_parts"], trial["different_recordings"]), (1, 2))
+        self.assertEqual(trial["cer"], 1/3)
+        self.assertEqual(trial["deletions"], 3)
+        self.assertNotIn("private_digest", str(report))
+        self.assertNotIn("ONE", str(report))
+        for engine in engines.values():
+            self.assertEqual(engine.transcribe.call_count, 4)
+            for call in engine.transcribe.call_args_list:
+                self.assertEqual(set(call.kwargs), {"audio_path", "segment_id"})
+
     def test_pinned_split_and_character_normalization(self):
         converter = SimpleNamespace(convert=lambda s: s.replace("語", "语"))
         self.assertEqual(normalize("語 音 ＡＳＲ，２！", converter), "语音asr2")

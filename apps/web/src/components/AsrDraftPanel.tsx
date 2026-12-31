@@ -17,7 +17,7 @@ function reviewHint(reason?: string) {
     case 'unanchored_single_word_change':
       return '一个英文单词可能被误听成术语，已保留普通草稿。请回听确认。';
     case 'number_or_negation_changed':
-      return '两次识别的数字或否定表达有差异，已保留普通草稿。请核对原音。';
+      return '两次识别的数字、单位或否定表达有差异，已保留普通草稿。请核对原音。';
     case 'unsupported_term_insertion':
       return '增强结果多出了术语，已保留普通草稿。请确认原音中是否提到。';
     default:

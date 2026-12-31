@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
 from interview_data_factory.asr_dispatch import MAX_QUEUE_TIMEOUT_MS, QUEUE_TIMEOUT_HEADER
-from interview_data_factory.asr_router import inspect_wav
+from interview_data_factory.asr_router import read_validated_pcm
 from interview_data_factory.local_sensevoice import ENGINE_VERSION as SENSEVOICE_VERSION
 from interview_data_factory.common import sha256_file, utc_now
 from interview_data_factory.asr_context_transport import CONTEXT_VERSION, context_wire_hash, effective_context_hash, encode_context_header, validate_wire_context
@@ -129,7 +129,9 @@ def _prepare_wav(audio_path: Path, runtime_dir: Path, max_seconds: int) -> bytes
                 raise ASRIntegrationError(
                     "audio_too_long", 413, f"本次自动转写最多支持 {max_seconds} 秒，请重录或手动填写"
                 )
-            inspect_wav(output, max_seconds=max_seconds)
+            # The recognizer computes RMS and a digest for each actual segment.
+            # Here we only need a well-formed, non-truncated recording.
+            read_validated_pcm(output, max_seconds=max_seconds)
         except ASRIntegrationError:
             raise
         except (OSError, EOFError, wave.Error, ValueError) as exc:
@@ -178,7 +180,7 @@ def _version_family(version: Any) -> str | None:
     if version == SENSEVOICE_VERSION:
         return "sensevoice"
     if isinstance(version, str) and re.fullmatch(
-            r"faster-whisper-(?:cpu|cuda)-(?:float16|int8_float16|float32|int8)-context-v2", version):
+            r"faster-whisper-(?:cpu|cuda)-(?:float16|int8_float16|float32|int8)-context-v[23]", version):
         return "whisper"
     return None
 

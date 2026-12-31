@@ -11,7 +11,6 @@ import argparse
 import hashlib
 import json
 import math
-import random
 import re
 import statistics
 import sys
@@ -23,7 +22,9 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from interview_data_factory.evaluation import mixed_tokens, normalized_characters, sequence_levenshtein
+from interview_data_factory.evaluation import (
+    cluster_ratio_interval, edit_counts, mixed_tokens, normalized_characters, sequence_levenshtein,
+)
 
 DEFAULT_ARMS = ("baseline", "grounded", "overexpanded_control", "distractor_control")
 AVAILABLE_ARMS = (*DEFAULT_ARMS, "budgeted_related")
@@ -37,6 +38,20 @@ def stable_hash(value: Any) -> str:
 
 def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def verified_manifest(manifest: Path, prepared: Path) -> list[dict]:
+    """Require the same frozen protocol and binding used at inference."""
+    audit = json.loads(manifest.with_name("audio_audit.json").read_text(encoding="utf-8"))
+    payload = manifest.read_bytes()
+    if (hashlib.sha256(payload).hexdigest() != audit["audio_manifest_sha256"]
+            or hashlib.sha256((prepared / "protocol.json").read_bytes()).hexdigest() != audit["prepared_protocol_sha256"]
+            or audit.get("reference_text_copied") is not False):
+        raise ValueError("Audio manifest does not match the frozen experiment")
+    rows = [json.loads(line) for line in payload.decode("utf-8").splitlines() if line.strip()]
+    if len(rows) != audit["cases"] or any(row.get("split") != "synthetic_dev" for row in rows):
+        raise ValueError("Expected a complete synthetic audio manifest")
+    return rows
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -270,12 +285,18 @@ def _aggregate(rows: list[dict]) -> dict:
     latencies = [row["latency_s"] for row in rows if row["latency_s"] is not None]
     def rate(numerator, denominator):
         return counts[numerator] / counts[denominator] if counts[denominator] else None
+    hits = counts["matched_term_occurrences"]
+    predicted = hits + counts["surplus_term_occurrences"]
+    expected = counts["reference_term_occurrences"]
     return {"samples": len(rows), **dict(counts),
             "mixed_token_error_rate": rate("token_edits", "reference_tokens"),
             "character_error_rate": rate("character_edits", "reference_characters"),
             "english_wer": rate("english_edits", "english_words"),
             "chinese_cer": rate("chinese_edits", "chinese_characters"),
+            "predicted_term_occurrences": predicted,
+            "term_occurrence_precision": hits / predicted if predicted else None,
             "term_occurrence_recall": rate("matched_term_occurrences", "reference_term_occurrences"),
+            "term_occurrence_f1": 2 * hits / (predicted + expected) if predicted + expected else None,
             "unspoken_term_case_insertion_rate": rate("unspoken_term_case_insertions", "unspoken_term_case_opportunities"),
             "distractor_case_insertion_rate": rate("distractor_case_insertions", "distractor_case_opportunities"),
             "nonspeech_nonempty_rate": rate("nonspeech_nonempty", "nonspeech_cases"),
@@ -284,6 +305,35 @@ def _aggregate(rows: list[dict]) -> dict:
             "decode_p95_s": _percentile(latencies, .95),
             "latency_samples": len(latencies),
             "rtf": sum(latencies) / counts["timed_audio_s"] if latencies and counts["timed_audio_s"] else None}
+
+
+def _paired_deltas(base_rows: list[dict], candidate_rows: list[dict], draws: int, seed: int) -> dict:
+    """Resample source totals instead of rebuilding every item and slice per draw."""
+    groups = []
+    for rows in (base_rows, candidate_rows):
+        by_source = defaultdict(Counter)
+        for row in rows:
+            by_source[row["source_id"]].update(row["counts"])
+        groups.append(by_source)
+    base, trial = groups
+    if base.keys() != trial.keys():
+        raise ValueError("Expected paired sources")
+    result = {}
+    for metric, numerator, denominator in (
+        ("mixed_TER", "token_edits", "reference_tokens"),
+        ("term_recall", "matched_term_occurrences", "reference_term_occurrences"),
+        ("unspoken_insertion", "unspoken_term_case_insertions", "unspoken_term_case_opportunities"),
+    ):
+        pairs = []
+        for key in sorted(base):
+            if base[key][denominator] != trial[key][denominator]:
+                raise ValueError("Expected paired denominators")
+            pairs.append((trial[key][numerator] - base[key][numerator], base[key][denominator]))
+        total = sum(d for _, d in pairs)
+        interval, valid = cluster_ratio_interval(pairs, draws, seed)
+        result[metric] = {"delta": sum(n for n, _ in pairs) / total if total else None,
+                          "ci95": interval, "valid_draws": valid}
+    return result
 
 
 def _expand_references(references: list[dict], audio_manifest: list[dict] | None) -> dict[str, dict]:
@@ -320,7 +370,13 @@ def _expand_references(references: list[dict], audio_manifest: list[dict] | None
 def score_predictions(references: list[dict], predictions: list[dict], context_arms: list[dict], *,
                       terms: list[dict], required_arms: tuple[str, ...] = DEFAULT_ARMS,
                       audio_manifest: list[dict] | None = None,
-                      bootstrap_samples: int = 2000, seed: int = 20261209) -> dict:
+                      bootstrap_samples: int = 2000, seed: int = 20261209,
+                      verify_jiwer: bool = False) -> dict:
+    check = None
+    if verify_jiwer:
+        from importlib.metadata import version
+        import jiwer
+        check = {"jiwer": version("jiwer"), "rapidfuzz": version("rapidfuzz"), "verified_predictions": 0}
     refs = _expand_references(references, audio_manifest)
     if isinstance(bootstrap_samples, bool) or not isinstance(bootstrap_samples, int) or not 0 <= bootstrap_samples <= 100000:
         raise ValueError("bootstrap_samples must be a bounded nonnegative integer")
@@ -378,13 +434,25 @@ def score_predictions(references: list[dict], predictions: list[dict], context_a
         text, language = reference["reference_text"], reference["language"]
         ref_tokens, pred_tokens = mixed_tokens(text), mixed_tokens(hypothesis)
         ref_characters, pred_characters = normalized_characters(text), normalized_characters(hypothesis)
-        token_edits = sequence_levenshtein(ref_tokens, pred_tokens)
+        subs, dels, ins = edit_counts(ref_tokens, pred_tokens)
+        token_edits = subs + dels + ins
         char_edits = sequence_levenshtein(ref_characters, pred_characters)
+        if check is not None:
+            # Align normalized units separately so no edit can cross a case
+            # boundary. Equal-cost paths may disagree on S/D/I, but never total edits.
+            for aligned, distance in (
+                (jiwer.process_words(" ".join(ref_tokens), " ".join(pred_tokens)), token_edits),
+                (jiwer.process_characters("".join(ref_characters), "".join(pred_characters)), char_edits),
+            ):
+                if aligned.substitutions + aligned.deletions + aligned.insertions != distance:
+                    raise ValueError("Independent alignment disagrees with edit totals")
+            check["verified_predictions"] += 1
         tracked = set(reference["tracked_term_ids"])
         if tracked - known_terms:
             raise ValueError("Reference contains unknown tracked terms")
         ref_counts, hyp_counts = term_occurrences(text, terms), term_occurrences(hypothesis, terms)
         counts = {"token_edits": token_edits, "reference_tokens": len(ref_tokens),
+                  "token_substitutions": subs, "token_deletions": dels, "token_insertions": ins,
                   "character_edits": char_edits, "reference_characters": len(ref_characters),
                   "english_edits": token_edits if language == "en" else 0,
                   "english_words": len(ref_tokens) if language == "en" else 0,
@@ -444,28 +512,20 @@ def score_predictions(references: list[dict], predictions: list[dict], context_a
             candidate_rows = grouped[model_id, arm]
             base = _aggregate(base_rows)["mixed_token_error_rate"]
             candidate = _aggregate(candidate_rows)["mixed_token_error_rate"]
-            bootstrap = []
-            rng = random.Random(seed)
-            if len(sources) >= 2:
-                for _ in range(max(0, bootstrap_samples)):
-                    selected = [rng.choice(sources) for _ in sources]
-                    br = [row for source in selected for row in base_rows if row["source_id"] == source]
-                    cr = [row for source in selected for row in candidate_rows if row["source_id"] == source]
-                    bm, cm = _aggregate(br)["mixed_token_error_rate"], _aggregate(cr)["mixed_token_error_rate"]
-                    if bm is not None and cm is not None:
-                        bootstrap.append(cm - bm)
+            deltas = _paired_deltas(base_rows, candidate_rows, bootstrap_samples, seed)
             comparisons.append({"model_id": model_id, "arm": arm, "baseline_arm": "baseline",
                                 "mixed_TER_delta": candidate - base if base is not None and candidate is not None else None,
                                 "mixed_TER_relative_reduction": (base - candidate) / base if base else None,
-                                "source_cluster_bootstrap_95pct_delta": [_percentile(bootstrap, .025), _percentile(bootstrap, .975)] if bootstrap else None,
-                                "source_clusters": len(sources), "bootstrap_samples": len(bootstrap),
+                                "source_cluster_bootstrap_95pct_delta": deltas["mixed_TER"]["ci95"],
+                                "source_clusters": len(sources), "bootstrap_samples": deltas["mixed_TER"]["valid_draws"],
+                                "paired_deltas": deltas, "bootstrap_seed": seed, "requested_draws": bootstrap_samples,
                                 "interpretation": "Exploratory synthetic-source resampling. Project templates do not represent independent real speakers."})
     return {"schema_version": 1, "paired_cases": len(refs), "models": len(revisions),
             "arms": list(required_arms), "normalization": "NFKC, casefold; punctuation excluded; no semantic rewriting or Chinese script conversion",
             "wer_cer_scope": "English WER and Chinese CER use monolingual cases only; mixed TER uses Chinese characters and ASCII word tokens.",
             "term_metric_scope": "Longest nonoverlapping lexical aliases; insertions divided by term-case opportunities absent from the reference. Identical ordinary words and acronyms remain ambiguous.",
             "holdout_accessed": False, "is_human_gold_accuracy": False,
-            "results": results, "comparisons": comparisons}
+            "independent_alignment": check, "results": results, "comparisons": comparisons}
 
 
 def main() -> None:
@@ -478,9 +538,12 @@ def main() -> None:
     score = commands.add_parser("score")
     score.add_argument("--prepared", type=Path, required=True)
     score.add_argument("--predictions", type=Path, nargs="+", required=True)
-    score.add_argument("--audio-manifest", type=Path, required=True)
+    score.add_argument("--audio-manifest", type=Path, required=True,
+                       help="Bound audio_manifest.jsonl with the adjacent audio_audit.json")
     score.add_argument("--output", type=Path, required=True)
     score.add_argument("--bootstrap-samples", type=int, default=2000)
+    score.add_argument("--verify-jiwer", action="store_true",
+                       help="Cross-check every character and mixed-token distance with JiWER 4")
     args = parser.parse_args()
     if args.action == "prepare":
         result = prepare(args.config, args.output, arms=tuple(args.arms) if args.arms else None)
@@ -488,6 +551,8 @@ def main() -> None:
         protocol = json.loads((args.prepared / "protocol.json").read_text(encoding="utf-8"))
         references = read_jsonl(args.prepared / "references.jsonl")
         contexts = read_jsonl(args.prepared / "context_arms.jsonl")
+        if protocol.get("holdout_accessed") is not False or protocol.get("context_built_from_answers") is not False:
+            raise ValueError("Expected reference-isolated development inputs")
         if stable_hash(references) != protocol["reference_rows_sha256"] or stable_hash(contexts) != protocol["context_rows_sha256"]:
             raise ValueError("Prepared inputs changed after freezing")
         if (stable_hash(read_jsonl(args.prepared / "audio_cases.jsonl")) != protocol["audio_cases_sha256"]
@@ -498,8 +563,8 @@ def main() -> None:
             raise ValueError("Term scoring registry changed after freezing")
         result = score_predictions(references, [row for path in args.predictions for row in read_jsonl(path)], contexts,
                                    terms=terms,
-                                   required_arms=tuple(protocol["arms"]), audio_manifest=read_jsonl(args.audio_manifest),
-                                   bootstrap_samples=args.bootstrap_samples)
+                                   required_arms=tuple(protocol["arms"]), audio_manifest=verified_manifest(args.audio_manifest, args.prepared),
+                                   bootstrap_samples=args.bootstrap_samples, verify_jiwer=args.verify_jiwer)
         if args.output.exists():
             raise FileExistsError("Refusing to overwrite an evaluation result")
         args.output.parent.mkdir(parents=True, exist_ok=True)

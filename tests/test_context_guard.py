@@ -6,10 +6,38 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
-from interview_data_factory.context_guard import select_context_candidate
+from interview_data_factory.context_guard import protected_facts, select_context_candidate
+
+
+def technical_contrasts():
+    """Minimal text pairs for the selector, not an acoustic test set."""
+    for old, new in [
+        ('FP16', 'FP32'), ('INT8', 'INT4'), ('RTX3060', 'RTX3090'), ('APIv2', 'APIv3'),
+        ('12ms', '12s'), ('32GB', '32MB'), ('1kHz', '1MHz'), ('8GiB', '8GB'),
+        ('−5', '+5'), ('1e-5', '1e+5'), ('15%', '15'), ('0.5ms', '0.5s'),
+    ]:
+        for template in (
+            'We used {} to run the benchmark and recorded {} in the final report.',
+            '我们使用 {} 做了这组测试，并在最后的记录中写下了 {}。',
+        ):
+            yield (template.format('cube net ease', old), template.format('Kubernetes', old),
+                   template.format('Kubernetes', new), ['Kubernetes', new])
 
 
 class ContextGuardTests(unittest.TestCase):
+    def test_technical_drift_rejected_without_blocking_the_same_safe_repair(self):
+        for original, repair, changed, terms in technical_contrasts():
+            with self.subTest(changed=changed):
+                held = select_context_candidate(original, changed, terms)
+                self.assertEqual((held['reason'], held['text']), ('number_or_negation_changed', original))
+                self.assertTrue(held['protected_fact_change'])
+                self.assertEqual(select_context_candidate(original, repair, terms)['text'], repair)
+
+    def test_signs_checked_before_punctuation_and_formatting_is_canonical(self):
+        self.assertEqual(protected_facts('−5 dB，８ ＧＢ'), protected_facts('-5dB, 8GB'))
+        for a, b in [('−5', '5'), ('- 12', '+12'), ('20%', '20'), ('1e-3', '1e+3')]:
+            self.assertTrue(select_context_candidate(a, b, [])['protected_fact_change'])
+
     def test_selects_existing_candidate_only_for_bounded_full_term_repair(self):
         original = 'I used cube net ease to deploy the service and checked each response.'
         proposed = 'I used Kubernetes to deploy the service and checked each response.'

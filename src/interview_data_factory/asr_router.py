@@ -6,7 +6,6 @@ import contextlib
 import json
 import math
 import re
-import sys
 import threading
 import time
 import wave
@@ -44,7 +43,8 @@ def language_evidence(prediction: dict[str, Any]) -> dict[str, Any]:
             "reason": "low_model_score" if low_score else "tag_script_or_length_uncertain" if not agrees else "tag_script_agreement"}
 
 
-def inspect_wav(path: Path, max_seconds: float = 30) -> dict[str, Any]:
+def read_validated_pcm(path: Path, max_seconds: float = 30) -> bytes:
+    """Validate the complete payload, including callers that only need format checks."""
     with wave.open(str(path), "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (1, 2, 16000, "NONE"):
             raise ValueError("Expected local 16 kHz mono PCM16 WAV")
@@ -52,13 +52,31 @@ def inspect_wav(path: Path, max_seconds: float = 30) -> dict[str, Any]:
         duration = frames / 16000
         if not frames or duration > max_seconds:
             raise ValueError("Empty or long segment; split into <=30s segments before inference")
-        samples = array.array("h", wav.readframes(frames))
-    if sys.byteorder != "little":
-        samples.byteswap()
-    if len(samples) != frames:
+        pcm = wav.readframes(frames)
+    if len(pcm) != 2 * frames:
         raise ValueError("Truncated WAV")
-    rms = math.sqrt(sum(int(v) ** 2 for v in samples) / frames) / 32768
-    return {"duration_s": duration, "rms": rms, "audio_sha256": sha256_file(path)}
+    return pcm
+
+
+def _square_sum(pcm: bytes, vectorized: bool) -> int:
+    # wave.readframes returns native byte order. Even 120 s at full scale fits
+    # in int64. Widen *before* multiplication, including the -32768 endpoint.
+    if vectorized:
+        try:
+            import numpy as np
+        except ImportError:
+            pass  # The base workbench runs without inference dependencies.
+        else:
+            samples = np.frombuffer(pcm, dtype=np.int16)
+            return int(np.einsum("i,i->", samples, samples, dtype=np.int64))
+    return sum(int(v) ** 2 for v in array.array("h", pcm))
+
+
+def inspect_wav(path: Path, max_seconds: float = 30, *, vectorized: bool = True) -> dict[str, Any]:
+    pcm = read_validated_pcm(path, max_seconds)
+    frames = len(pcm) // 2
+    rms = math.sqrt(_square_sum(pcm, vectorized) / frames) / 32768
+    return {"duration_s": frames / 16000, "rms": rms, "audio_sha256": sha256_file(path)}
 
 
 class ASRRouter:

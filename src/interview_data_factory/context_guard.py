@@ -13,8 +13,14 @@ from typing import Any, Iterable
 from .evaluation import mixed_tokens
 
 
-VERSION = 'context-counterfactual-guard-v2'
-_NUMBERS = re.compile(r'(?<![A-Za-z0-9_])\d+(?:[.,]\d+)*(?:%|％)?(?![A-Za-z0-9_])')
+VERSION = 'context-counterfactual-guard-v3'
+# Keep digits embedded in technical names, signs, exponents and common units.
+# The alignment tokenizer deliberately drops punctuation, so check these first.
+_NUMBERS = re.compile(
+    r'(?:[+-]\s*)?\d+(?:[.,]\d+)*(?:e[+-]?\d+)?'
+    r'(?:\s*(?:%|‰|毫秒|微秒|纳秒|秒|分钟|小时|帧|赫兹|分贝|'
+    r'(?:[numμ]?s|[kmgt]?i?b(?:ps)?|[kmgt]?hz|db|fps|qps|tops|[km]?w)(?![a-z0-9_])))?'
+)
 _NUMBER_WORDS = re.compile(r'\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|first|second|third|fourth|fifth|half|double|twice)\b|[零〇一二两三四五六七八九十百千万亿半]+', re.I)
 _NEGATION = re.compile(r"(?<![a-z0-9_])(?:no|not|never|neither|nor|without|cannot|[a-z]+n't)(?![a-z0-9_])"
                        r"|没有|沒有|没|沒|不能|不等于|不等於|不是|未能|尚未|并非|並非|无法|無法|不|未|无|無|非|勿|别|別", re.I)
@@ -24,7 +30,8 @@ def protected_facts(text: str) -> dict[str, list[str]]:
     value = unicodedata.normalize('NFKC', text).casefold().replace('\u2019', "'").replace('\u2018', "'")
     # Chinese numerals need semantic parsing; preserving all such characters is
     # intentionally conservative rather than pretending numeral equivalence.
-    return {'numbers': _NUMBERS.findall(value), 'number_words': _NUMBER_WORDS.findall(value),
+    numbers = [''.join(n.split()) for n in _NUMBERS.findall(value.replace('−', '-'))]
+    return {'numbers': numbers, 'number_words': _NUMBER_WORDS.findall(value),
             'negations': _NEGATION.findall(value)}
 
 
@@ -62,10 +69,10 @@ def select_context_candidate(baseline: str, candidate: str, hotwords: Iterable[s
         return {**result, 'reason': 'empty_context_candidate'}
     if not a:
         return {**result, 'reason': 'empty_unbiased_candidate'}
-    if a == b:
-        return {**result, 'reason': 'token_equivalent_keep_unbiased'}
     if protected_facts(baseline) != protected_facts(candidate):
         return {**result, 'reason': 'number_or_negation_changed', 'protected_fact_change': True}
+    if a == b:
+        return {**result, 'reason': 'token_equivalent_keep_unbiased'}
     if len(b) - len(a) > max_added_tokens:
         return {**result, 'reason': 'candidate_length_growth'}
     coverage = _coverage(b, terms)

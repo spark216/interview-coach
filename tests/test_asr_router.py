@@ -1,5 +1,7 @@
 import http.client
 import json
+import math
+import struct
 import tempfile
 import threading
 import unittest
@@ -38,6 +40,27 @@ class FakeWorker:
 
 
 class RouterTests(unittest.TestCase):
+    def test_rms_exact_at_full_scale_on_long_and_odd_inputs(self):
+        path = self.root / "clip.wav"
+        for values, repeats in (((-32768,), 480000), ((32767, -32768, 1, 0, -1), 10001),
+                                ((0,), 1), ((1,), 16000)):
+            with self.subTest(values=values):
+                with wave.open(str(path), "wb") as handle:
+                    handle.setparams((1, 2, 16000, 0, "NONE", ""))
+                    handle.writeframes(struct.pack("<" + "h" * len(values), *values) * repeats)
+                original = inspect_wav(path, vectorized=False)
+                self.assertEqual(original["rms"], math.sqrt(sum(v*v for v in values) / len(values)) / 32768)
+                self.assertEqual(inspect_wav(path), original)
+                with patch.dict("sys.modules", numpy=None):
+                    self.assertEqual(inspect_wav(path), original)
+
+    def test_incomplete_final_frame_is_rejected_with_both_inspectors(self):
+        path = self.root / "clip.wav"
+        path.write_bytes(path.read_bytes()[:-1])
+        for vectorized in (True, False):
+            with self.assertRaisesRegex(ValueError, "Truncated"):
+                inspect_wav(path, vectorized=vectorized)
+
     def test_pipeline_overlaps_models_without_losing_trace_rows(self):
         self.setUpPipelineEvents = (threading.Event(), threading.Event())
         para_started, second_sense = self.setUpPipelineEvents

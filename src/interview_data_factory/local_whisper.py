@@ -7,13 +7,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import os
-import wave
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .asr_router import inspect_wav, read_validated_pcm
 from .common import sha256_file
 from .context_decoding import ContextASREngine
 
@@ -23,6 +24,7 @@ DEFAULT_MODEL_DIR = Path(__file__).resolve().parents[2] / (
 )
 PROMPT_TOKEN_LIMIT = 192
 PRECISIONS = {"cpu": ("int8", "float32"), "cuda": ("float16", "int8_float16", "float32")}
+AUDIO_FRONTENDS = ("reference", "vectorized", "prefix")
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,7 @@ class DecodeSettings:
     reuse_encoder: bool = False
     reuse_frontend: bool = False
     cpu_threads: int = 4
+    audio_frontend: str = "prefix"
 
     def __post_init__(self) -> None:
         if self.device not in PRECISIONS or self.precision not in PRECISIONS[self.device]:
@@ -46,15 +49,18 @@ class DecodeSettings:
             raise ValueError("CPU thread tuning is only supported for CPU inference")
         if type(self.speech_gate) is not bool:
             raise ValueError("speech_gate must be boolean")
+        if self.audio_frontend not in AUDIO_FRONTENDS:
+            raise ValueError("Unsupported audio frontend")
         if type(self.reuse_encoder) is not bool:
             raise ValueError("reuse_encoder must be boolean")
         if type(self.reuse_frontend) is not bool or (self.reuse_frontend and not self.reuse_encoder):
             raise ValueError("Frontend reuse requires request-scoped encoder reuse")
 
     def describe(self) -> dict:
+        gate = "silero_prefix_v1" if self.audio_frontend == "prefix" else "silero_whole_clip_v1"
         return {**asdict(self), "temperature": 0.0, "condition_on_previous_text": False,
                 "vad_filter": False, "prompt_token_limit": PROMPT_TOKEN_LIMIT,
-                "gate": "silero_whole_clip_v1" if self.speech_gate else "digital_zero_only"}
+                "gate": gate if self.speech_gate else "digital_zero_only"}
 
 
 def snapshot_revision(directory: Path) -> str:
@@ -78,24 +84,37 @@ def read_pcm(path: Path):
     """Use the service's validated PCM contract, avoiding a second media demux."""
     import numpy as np
 
-    with wave.open(str(path), "rb") as source:
-        frames = source.getnframes()
-        if (source.getnchannels(), source.getsampwidth(), source.getframerate(), source.getcomptype()) != (1, 2, 16000, "NONE"):
-            raise ValueError("Expected 16 kHz mono PCM16 WAV")
-        if not 0 < frames <= 30 * 16000:
-            raise ValueError("Audio must be a nonempty segment of at most 30 seconds")
-        raw = source.readframes(frames)
-        if len(raw) != frames * 2:
-            raise ValueError("Truncated PCM16 payload")
-    return np.frombuffer(raw, dtype="<i2").astype(np.float32) / np.float32(32768)
+    return np.frombuffer(read_validated_pcm(path), dtype=np.int16).astype(np.float32) / np.float32(32768)
 
 
-def has_speech(path: Path) -> bool:
-    """Reject non-speech without deleting pauses, first words or weak syllables."""
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
+def _strong_speech_prefix(samples, model: Callable) -> bool:
+    """Positive evidence only. Never use a negative prefix to reject a clip."""
+    # The pinned Silero wrapper mutates the last 64 samples of its input.
+    # Give it a private extra frame and ignore that frame's probability.
+    scores = model(samples[:49 * 512].copy())
+    if getattr(scores, "shape", None) != (49,):
+        return False
+    streak = 0
+    for score in scores[:-1]:
+        streak = streak + 1 if .85 <= score <= 1 else 0
+        if streak >= 5:  # 160 ms of sustained activity, beyond the 100 ms gate
+            return True
+    return False
+
+
+def has_speech(path: Path, *, probe: bool = False) -> bool:
+    """Detect speech without removing any samples from the decoder input."""
+    import faster_whisper
+    from faster_whisper import vad
 
     samples = read_pcm(path)
-    return bool(get_speech_timestamps(samples, VadOptions(min_speech_duration_ms=100)))
+    if probe and len(samples) >= 4 * 16000 and getattr(faster_whisper, "__version__", None) == "1.2.1":
+        try:
+            if _strong_speech_prefix(samples, vad.get_vad_model()):
+                return True
+        except (ValueError, RuntimeError):
+            pass  # An unavailable fast path must not decide that the clip is silent.
+    return bool(vad.get_speech_timestamps(samples, vad.VadOptions(min_speech_duration_ms=100)))
 
 
 @dataclass
@@ -254,5 +273,8 @@ class LocalWhisperEngine(ContextASREngine):
 
 
 def make_engine(runtime: Path, decoder: FasterWhisperDecoder) -> ContextASREngine:
+    frontend = decoder.settings.audio_frontend
     return LocalWhisperEngine(runtime, decoder, mode="whisper_prompt",
-                              speech_gate=has_speech if decoder.settings.speech_gate else None)
+                              wav_inspector=partial(inspect_wav, vectorized=frontend != "reference"),
+                              speech_gate=partial(has_speech, probe=frontend == "prefix")
+                              if decoder.settings.speech_gate else None)

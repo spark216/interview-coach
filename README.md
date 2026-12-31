@@ -149,7 +149,7 @@ npm.cmd run dev:local-asr --prefix apps/web
 
 | 页面 | 能回答的问题 | 相关实现与实验 |
 | --- | --- | --- |
-| 语音评测 | 在同一批合成语音上，术语增强改善了哪些识别结果？可以导入配对评测生成的 `report.json`。 | [术语筛选与双遍解码](docs/33-resume-context-asr.md) · [配对实验](docs/35-local-whisper.md) |
+| 语音评测 | 术语增强是否带来误插入？前处理加速后，逐条转写有没有变？可导入本地 JSON 报告。 | [中英混读](docs/35-local-whisper.md#paired-scoring) · [FLEURS 普通话配对评测](docs/36-asr-performance.md#fleurs) |
 | 噪声检测 | 把音频切成短窗口后，哪些噪声容易漏检，哪些容易误报？页面默认展示合成样例。 | [数据生成、训练与 ONNX 回放](docs/38-noise-lab.md) |
 | 模型状态 | 服务是否可用？时间花在排队还是解码？可查看队列、超时计数和近期 P95 耗时。 | [计算复用](docs/36-asr-performance.md) · [队列与超时](docs/37-asr-serving.md) |
 
@@ -157,7 +157,19 @@ npm.cmd run dev:local-asr --prefix apps/web
 
 ![公开合成语音在 0 dB 下的术语命中率，普通解码 11.11%，直接提示 77.78%，双遍校验 27.78%](docs/screenshots/benchmark.png)
 
-语音评测和噪声检测的示例用于比较实验条件，不能据此推断真实面试的识别准确率。
+语音评测和噪声检测的内置示例用于比较实验条件，不能据此推断真实面试的识别准确率。
+
+### 复现语音实验
+
+RTX 3060 Ti 上，Whisper base FP16 采用 PCM 向量化和语音预检后，在同一批 945 条普通话录音的[两轮配对测试](docs/36-asr-performance.md#fleurs)中，识别总耗时分别降低 **7.27% 和 7.21%**。逐条输出一致，字错率均为 19.62%。计时覆盖音频校验、语音检测和解码。
+
+| 评测任务 | 输入 | 核对内容 |
+| --- | --- | --- |
+| [推理性能](docs/36-asr-performance.md#fleurs) | Google FLEURS 普通话测试集，945 条录音、349 个不同句子 | 固定 Whisper 权重，对比原流程、PCM 向量化和语音预检，检查逐条输出、CER、P95、RTF 和配对置信区间。 |
+| [术语识别](docs/35-local-whisper.md#paired-scoring) | 中英混读合成语音、噪声和静音对照 | 按主题配对统计混合错误率、术语精确率、召回率、F1 和未说术语误插入。可用 JiWER 独立核对。 |
+| [数字与单位保护](docs/33-resume-context-asr.md#数字保护的最小对照测试) | 24 组有冲突的文本与 24 组对照文本 | 增强稿修复术语时，型号、正负号或单位发生变化会保留普通稿，提示回听。 |
+
+前两项可在「语音评测 → 导入本地报告」中查看汇总。评测录音、模型权重和逐条预测由使用者保存在本机。
 
 ### 代码入口
 

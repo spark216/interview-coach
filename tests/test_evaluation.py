@@ -1,12 +1,39 @@
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 
 from interview_data_factory.common import write_jsonl
-from interview_data_factory.evaluation import evaluate_predictions, mixed_tokens, sequence_levenshtein
+from interview_data_factory.evaluation import (
+    cluster_ratio_interval, edit_counts, evaluate_predictions, mixed_tokens, sequence_levenshtein,
+)
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_alignment_preserves_distance_and_direction_including_empty_hypotheses(self):
+        self.assertEqual(edit_counts(list("abc"), list("ad")), (1, 1, 0))
+        self.assertEqual(edit_counts(["old"], ["new"]), (1, 0, 0))
+        self.assertEqual(edit_counts([], ["inserted"]), (0, 0, 1))
+        self.assertEqual(edit_counts(["gone"], []), (0, 1, 0))
+        self.assertEqual(edit_counts(list("ab"), list("ba")), (2, 0, 0))
+        examples = [list(x) for n in range(5) for x in product(("字", "term"), repeat=n)]
+        for ref, hyp in product(examples, repeat=2):
+            s, d, i = edit_counts(ref, hyp)
+            self.assertEqual(s + d + i, sequence_levenshtein(ref, hyp))
+            self.assertEqual(len(ref) - d + i, len(hyp))
+
+    def test_cluster_intervals_resample_ratios_of_totals_and_exclude_undefined_draws(self):
+        groups = [(1, 2), (10, 20), (0, 0)]
+        ci, valid = cluster_ratio_interval(groups, 1000, 41)
+        self.assertEqual(ci, [.5, .5])
+        self.assertTrue(0 < valid < 1000)
+        self.assertEqual(cluster_ratio_interval(groups, 1000, 41), (ci, valid))
+        for data in ([(1, 3)], [(0, 0), (0, 0)]):
+            self.assertEqual(cluster_ratio_interval(data, 1000, 41), (None, 0))
+        for bad in ([(1, -1)], [(0, float("nan"))]):
+            with self.assertRaises(ValueError):
+                cluster_ratio_interval(bad, 10, 0)
+
     def test_mixed_tokenization_and_distance(self):
         self.assertEqual(mixed_tokens("使用 LoRA。"), ["使", "用", "lora"])
         self.assertEqual(sequence_levenshtein(["transformer", "很", "难"], ["transformer", "简", "单"]), 2)

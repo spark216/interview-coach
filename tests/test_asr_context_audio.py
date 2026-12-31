@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.asr_context_audio import bind_audio, noisy_pcm16, sha
+from scripts.asr_context_eval import verified_manifest
 
 
 class ContextAudioBindingTests(unittest.TestCase):
@@ -40,6 +41,18 @@ class ContextAudioBindingTests(unittest.TestCase):
 
     def write_source(self):
         (self.source / 'source.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in self.rows), encoding='utf-8')
+
+    def test_scoring_rejects_changed_manifest_or_experiment_after_inference(self):
+        output = self.root / 'bound'
+        bind_audio(self.source, self.prepared, output)
+        manifest = output / 'audio_manifest.jsonl'
+        self.assertEqual(len(verified_manifest(manifest, self.prepared)), 3)
+        for target in (manifest, self.prepared / 'protocol.json'):
+            previous = target.read_bytes()
+            target.write_bytes(previous + b'\n')
+            with self.assertRaisesRegex(ValueError, 'frozen experiment'):
+                verified_manifest(manifest, self.prepared)
+            target.write_bytes(previous)
 
     def tearDown(self):
         self.temp.cleanup()

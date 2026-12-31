@@ -42,11 +42,13 @@ class ContextASREngine:
     """
     def __init__(self, runtime_dir: Path, decoder: ContextDecoder, *,
                  mode: str, speech_gate: Callable[[Path], bool] | None = None,
+                 wav_inspector: Callable[[Path], dict] = inspect_wav,
                  normalize: Callable[[str], str] | None = None):
         if mode not in {'whisper_prompt', 'seaco_hotwords', 'plain'}:
             raise ValueError('Choose a supported model-specific context projection')
         self.root, self.decoder, self.mode = runtime_dir.resolve(), decoder, mode
         self.speech_gate = speech_gate
+        self.wav_inspector = wav_inspector
         self.normalize = normalize or (lambda value: value)
         # create_server uses this solely for readiness reporting. The launcher
         # owns model construction and memory lifetime.
@@ -64,7 +66,7 @@ class ContextASREngine:
             raise ValueError('Invalid start timestamp')
         path = Path(audio_path).resolve()
         path.relative_to(self.root)
-        info = inspect_wav(path)
+        info = self.wav_inspector(path)
         actual_end = start_ms + round(info['duration_s'] * 1000)
         if end_ms is not None and (isinstance(end_ms, bool) or not isinstance(end_ms, int)
                 or end_ms <= start_ms or abs(end_ms - actual_end) > 100):
